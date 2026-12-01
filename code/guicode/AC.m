@@ -82,15 +82,6 @@ end
 
 showWhenReady = strcmpi(get(groot,'DefaultFigureVisible'),'on');
 [hFig, handles] = AC_buildCodeUI();
-if showWhenReady
-    try
-        % Dispatch at most one background request while the splash screen is
-        % still visible. Network access never runs on the GUI thread.
-        ac_update_manager('auto',hFig);
-    catch
-        % Update checks must never prevent Acycle from opening.
-    end
-end
 try
     guidata(hFig, handles);
     AC_OpeningFcn(hFig, [], handles, varargin{:});
@@ -98,12 +89,6 @@ try
     if showWhenReady && isgraphics(hFig)
         set(hFig,'Visible','on');
         drawnow;
-        try
-            % OpeningFcn restores the localized base title. Reapply a cached
-            % update notice without starting another network request.
-            ac_update_manager('refresh',hFig);
-        catch
-        end
     end
 catch startupError
     if isgraphics(hFig)
@@ -128,8 +113,7 @@ hFig = figure('Name',mainFigureTitle, ...
     'Visible','off', ...
     'Units','normalized', ...
     'Position',[0.25,0.08,0.58,0.84], ...
-    'Tag','acfigmain', ...
-    'DeleteFcn',@AC_cancelUpdateOnDelete);
+    'Tag','acfigmain');
 AC_applyFigureIcon(hFig);
 
 handles = struct();
@@ -246,7 +230,7 @@ handles.menu_example_inso2Ma = uimenu(handles.menu_examples,'Label','Insolation 
     'Callback',@(h,e)AC_dispatch('menu_example_inso2Ma_Callback',h,e));
 handles.menu_example_la04etp = uimenu(handles.menu_examples,'Label','La2004 0-2Ma ETP','Tag','menu_example_la04etp', ...
     'Callback',@(h,e)AC_dispatch('menu_example_la04etp_Callback',h,e));
-handles.menu_example_redp7 = uimenu(handles.menu_examples,'Label','Red Noise rho=0.7 2001 points','Tag','menu_example_redp7','Separator','on', ...
+handles.menu_example_redp7 = uimenu(handles.menu_examples,'Label','Red Noise rho=0.7 2000 points','Tag','menu_example_redp7','Separator','on', ...
     'Callback',@(h,e)AC_dispatch('menu_example_redp7_Callback',h,e));
 handles.menu_example_PETM = uimenu(handles.menu_examples,'Label','PETM Svalbard logFe','Tag','menu_example_PETM','Separator','on', ...
     'Callback',@(h,e)AC_dispatch('menu_example_PETM_Callback',h,e));
@@ -455,14 +439,6 @@ for i = 1:numel(names)
 end
 
 % Top-level menus should expand submenus; keep callbacks on child items only.
-
-function AC_cancelUpdateOnDelete(figureHandle,~)
-% Do not leave a background network request running after Acycle closes.
-try
-    ac_update_manager('cancel',figureHandle);
-catch
-end
-
 
 function AC_applyFigureIcon(figureHandle)
 % Use the supported Figure Icon property instead of JavaFrame/im2java.
@@ -1006,7 +982,7 @@ if lang_choice > 0
     [~, locb] = ismember('menu58',lang_id);
     set(handles.menu_example_la04etp,'text',lang_var{locb})
     [~, locb] = ismember('menu59',lang_id);
-    set(handles.menu_example_redp7,'text',strrep(lang_var{locb},'2000','2001'))
+    set(handles.menu_example_redp7,'text',lang_var{locb})
     [~, locb] = ismember('menu60',lang_id);
     set(handles.menu_example_PETM,'text',lang_var{locb})
     [~, locb] = ismember('menu61',lang_id);
@@ -1419,6 +1395,16 @@ handles.popupmenu1_default = get(handles.popupmenu1,'String');
 % Update handles structure
 guidata(hObject, handles);
 
+% Update reminder
+pause(0.0001);%
+% if isdeployed
+%     copyright;
+% end
+%try 
+    % If the software has not been used for 30 days, checking updates
+%    ac_check_opendate;
+%catch
+%end
 % bug fixed: window system32 may be the default working folder, but not
 % writable.
 try
@@ -2500,195 +2486,383 @@ function menu_plotall_Callback(hObject, eventdata, handles)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
 
-function menu_plot_Callback(hObject, ~, handles)
-[contents,selected,handles] = getMainListSelection(handles);
-[paths,names] = AC_plotSelection(contents(selected),handles,2);
-if isempty(paths)
+function menu_plot_Callback(hObject, eventdata, handles)
+% hObject    handle to menu_plotall (see GCBO)
+% eventdata  reserved - to be defined in a future version of MATLAB
+% handles    structure with handles and user data (see GUIDATA)
+[contents,plot_selected,handles] = getMainListSelection(handles);
+if isempty(plot_selected)
     return
 end
-fig = figure('Color','w','Name',AC_plotText(handles,'a38','Acycle: Plot Preview'), ...
-    'NumberTitle','off');
-ax = axes(fig);
-hold(ax,'on')
-traces = gobjects(0);
-labels = {};
-skipped = {};
-for i = 1:numel(paths)
-    headers = {};
-    try
-        try
-            values = load(paths{i});
-        catch
-            T = readtable(paths{i},'FileType','text','VariableNamingRule','preserve');
-            values = table2array(T);
-            headers = T.Properties.VariableNames;
-        end
-        if ~isnumeric(values) || ~isreal(values) || size(values,2) < 2
-            error('Acycle:Plot:InvalidData','Expected at least two real numeric columns.');
-        end
-        values = values(all(isfinite(values),2),:);
-        if isempty(values)
-            error('Acycle:Plot:EmptyData','No finite data rows.');
-        end
-    catch ME
-        skipped{end+1} = sprintf('%s: %s',names{i},ME.message); %#ok<AGROW>
-        continue
-    end
-    lines = plot(ax,values(:,1),values(:,2:end),'LineWidth',1);
-    [~,base] = fileparts(names{i});
-    if numel(lines) == 1
-        seriesLabels = {base};
-    elseif isempty(headers)
-        seriesLabels = arrayfun(@(col)sprintf('%s [column %d]',base,col), ...
-            2:size(values,2),'UniformOutput',false);
-    else
-        seriesLabels = strcat(base,{' / '},headers(2:end));
-    end
-    traces = [traces; lines(:)]; %#ok<AGROW>
-    labels = [labels,seriesLabels]; %#ok<AGROW>
-    lastName = names{i};
-    lastValues = values;
-    lastHeaders = headers;
-    % Retain the current-series variables available to MATLAB callers.
-    assignin('base','data',values);
-    assignin('base','datar',strjoin(arrayfun(@num2str,values(:,2), ...
-        'UniformOutput',false),','));
+nplot = length(plot_selected);   % length
+
+%language
+lang_id = handles.lang_id;
+if handles.lang_choice > 0
+    [~, locb1] = ismember('a23',lang_id);
+    a23 = handles.lang_var{locb1};
+    
+    [~, locb1] = ismember('dd24',lang_id);
+    dd24 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a26',lang_id);
+    a26 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a27',lang_id);
+    a27 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a36',lang_id);
+    a36 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a37',lang_id);
+    a37 = handles.lang_var{locb1};
+    
+    [~, locb1] = ismember('a38',lang_id);
+    a38 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a39',lang_id);
+    a39 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a40',lang_id);
+    a40 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main34',lang_id);
+    main34 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main23',lang_id);
+    main23 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main21',lang_id);
+    main21 = handles.lang_var{locb1};
 end
-if isempty(traces)
-    close(fig);
-else
-    xLabel = AC_plotCoordinateLabel(handles);
-    set(ax,'XMinorTick','on','YMinorTick','on')
-    xlabel(ax,xLabel)
-    title(ax,lastName,'Interpreter','none')
-    legend(ax,traces,labels,'Interpreter','none')
-    hold(ax,'off')
-    if numel(paths) == 1 && size(lastValues,2) > 2
-        % Keep the two-page preview limit (24 traces per page).
-        for startColumn = 2:24:min(size(lastValues,2),49)
-            columns = startColumn:min(startColumn+23,min(size(lastValues,2),49));
-            ncol = ceil(numel(columns)/6);
-            nrow = ceil(numel(columns)/ncol);
-            page = figure('Color','w','Name',lastName,'NumberTitle','off');
-            for k = 1:numel(columns)
-                col = columns(k);
-                panel = subplot(nrow,ncol,k,'Parent',page);
-                plot(panel,lastValues(:,1),lastValues(:,col),'LineWidth',1)
-                set(panel,'XMinorTick','on','YMinorTick','on')
-                if isempty(lastHeaders)
-                    title(panel,sprintf('Column #%d',col),'Interpreter','none');
-                    xlabel(panel,xLabel)
-                else
-                    title(panel,lastHeaders{col},'Interpreter','none')
-                    xlabel(panel,lastHeaders{1},'Interpreter','none')
+
+% check
+for i = 1:nplot
+    plot_no = plot_selected(i);
+    plot_filter_s = char(contents(plot_no));
+    plot_filter_s = strrep2(plot_filter_s, '<HTML><FONT color="blue">', '</FONT></HTML>');
+    if isdir(plot_filter_s)
+        return
+    else
+        [~,dat_name,ext] = fileparts(plot_filter_s);
+        check = 0;
+        if sum(strcmp(ext,handles.filetype)) > 0
+            check = 1; % selection can be executed 
+        elseif strcmp(ext,'.fig')
+            plot_filter_s = char(contents(plot_selected(1)));
+            try openfig(plot_filter_s);
+            catch
+            end
+        elseif strcmp(ext,{'.pdf','.ai','.ps'})
+            plot_filter_s = char(contents(plot_selected(1)));
+            open(plot_filter_s);
+        elseif sum(strcmp(ext,{'.bmp','.BMP','.gif','.GIF','.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.tiff','.TIF','.TIFF'})) > 0
+
+            if handles.lang_choice == 0
+                hwarn = warndlg('Wait, large image? can be very slow ...');
+            else
+                hwarn = warndlg(a23);
+            end
+            imfinfo1 = imfinfo(plot_filter_s); % image information
+            supportcolor = {'grayscale', 'truecolor'};
+
+            if strcmp(imfinfo1.ColorType,'CIELab')
+                im_name = imread(plot_filter_s);
+
+                aDouble = double(im_name); 
+
+                cielab(:,:,1) = aDouble(:,:,1) ./ (255/100);
+                cielab(:,:,2) = aDouble(:,:,2)-128;
+                cielab(:,:,3) = aDouble(:,:,3)-128;
+                hFig1 = figure;      
+                set(gcf,'color','w');
+                subplot(3,1,1)
+                imshow(cielab(:,:,1),[0 100])
+                title('L*')
+                subplot(3,1,2)
+                imshow(cielab(:,:,2),[-128 127])
+                title('a*')
+                subplot(3,1,3)
+                imshow(cielab(:,:,3),[-128 127])
+                title('b*')
+                set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
+
+                hFig2 = figure;
+                imshow(lab2rgb(cielab));
+                set(gcf,'Name',[dat_name,'Lab2RGB',ext],'NumberTitle','off')
+                set(gcf,'color','w');
+            elseif any(strcmp(supportcolor,imfinfo1.ColorType))
+                im_name = imread(plot_filter_s);
+                hFig1 = figure;
+                imshow(im_name);
+                set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
+                [warnMsg, warnId] = lastwarn;
+                if ~isempty(warnMsg)
+                    close(hFig1)
+                    imscrollpanel_ac(plot_filter_s);
+                end
+                set(gcf,'color','w');
+            else
+                try
+                    % GRB and Grayscale supported here
+                    im_name = imread(plot_filter_s);
+                    hFig1 = figure;
+                    lastwarn('') % Clear last warning message
+                    imshow(im_name);
+                    set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
+                    [warnMsg, warnId] = lastwarn;
+                    if ~isempty(warnMsg)
+                        close(hFig1)
+                        imscrollpanel_ac(data_name);
+                    end
+                    set(gcf,'color','w');
+                catch
+                    if handles.lang_choice == 0
+                        warndlg('Image color space not supported. Convert to RGB or Grayscale')
+                    else
+                        hwarn = warndlg(dd24);
+                    end
                 end
             end
         end
+        
     end
 end
-AC_plotSkippedFiles(skipped,'Plot');
+
+plotsucess = 0;
+
+if check == 1
+    figf = figure;
+    hold on;
+    for i = 1:nplot
+        plot_no = plot_selected(i);
+        plot_filter_s1 = char(contents(plot_no));
+        GETac_pwd; 
+        plot_filter_s = fullfile(ac_pwd,plot_filter_s1);
+        [~,plotseries,~] = fileparts(plot_filter_s);
+        handles.plot_list{i} = plotseries;
+        try
+            data_filterout = load(plot_filter_s);
+        catch
+            
+            try
+
+                T = readtable(plot_filter_s,'VariableNamingRule','preserve'); % Adjust the 'HeaderLines' if more than one header line
+                data_filterout = table2array(T);
+                data_header = T.Properties.VariableNames;
+                disp('Load data with header ...')
+
+            catch
+    
+                fid = fopen(plot_filter_s);
+                try data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', Inf);
+                    fclose(fid);
+                    if iscell(data_ft)
+                        try
+                            data_filterout = cell2mat(data_ft);
+                        catch
+                            fid = fopen(plot_filter_s,'at');
+                            fprintf(fid,'%d\n',[]);
+                            fclose(fid);
+                            fid = fopen(plot_filter_s);
+                            data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', Inf);
+                            fclose(fid);
+                            try
+                                data_filterout = cell2mat(data_ft);
+                            catch
+                                if handles.lang_choice == 0
+                                    warndlg(['Check data: ',dat_name],'Data Error!')
+                                else
+                                    warndlg([a26,dat_name],a27)
+                                end
+                            end
+                        end
+                    end
+                catch
+                    if handles.lang_choice == 0
+                        warndlg({'Cannot find the data.'; 'Folder Name may contain NO language other than ENGLISH'})
+                    else
+                        warndlg({a36; a37})
+                    end
+                    try
+                        close(figf);
+                    catch
+                    end
+                end
+            end
+        end     
+
+        data_filterout = data_filterout(~any(isnan(data_filterout),2),:);
+        
+        try figt = plot(data_filterout(:,1),data_filterout(:,2:end),'LineWidth',1);
+            plotsucess = 1;
+            % save current data for R
+            assignin('base','data',data_filterout);
+            datar = num2str(data_filterout(1,2));
+            for ii=2:length(data_filterout(:,1))
+                r1 =data_filterout(ii,2); 
+                datar = [datar,',',num2str(r1)];
+            end
+            assignin('base','datar',datar);
+
+        catch
+            if handles.lang_choice == 0
+                errordlg([plot_filter_s1,' : data error. Check data'],'Data Error')
+            else
+                errordlg([plot_filter_s1,' : data error. Check data'],'Data Error')
+            end
+            if handles.lang_choice == 0
+                errordlg([plot_filter_s1,' : data error. Check data'],'Data Error')
+            else
+                errordlg([a26,plot_filter_s1],a27)
+                warndlg([a26,dat_name],a27)
+            end
+            if plotsucess > 0
+            else
+                close(figf)
+                continue
+            end   
+        end
+    end
+    set(gca,'XMinorTick','on','YMinorTick','on')
+    if or (handles.lang_choice == 0, get(handles.main_unit_en,'Value') == 0)
+        if handles.unit_type == 0
+            xlabel(['Unit (',handles.unit,')'])
+        elseif handles.unit_type == 1
+            xlabel(['Depth (',handles.unit,')'])
+        else
+            xlabel(['Time (',handles.unit,')'])
+        end
+    else
+        if handles.unit_type == 0
+            xlabel([main34,' (',handles.unit,')'])
+        elseif handles.unit_type == 1
+            xlabel([main23,' (',handles.unit,')'])
+        else
+            xlabel([main21, ' (',handles.unit,')'])
+        end
+    end
+    title(plot_filter_s1, 'Interpreter', 'none')
+    legend(handles.plot_list, 'Interpreter', 'none')
+    hold off
+    set(gcf,'color','w');
+    if handles.lang_choice == 0
+        set(gcf,'Name','Acycle: Plot Preview','NumberTitle','off');
+    else
+        set(gcf,'Name',a38,'NumberTitle','off');
+    end
+        % multiple column data
+    if plotsucess > 0
+        try
+            coln = length(data_filterout(1,:)); % 1: end
+            colnend = coln -1;
+            coln2 = [];
+            if and(nplot == 1, colnend > 1)            
+                figf2 = figure;
+                if coln < 7                    
+                    colnhf= colnend;
+                    colmhf = 1;
+                    coln1 = coln;
+                elseif coln < 13
+                    colnhf= ceil(colnend/2);
+                    colmhf = 2;
+                    coln1 = coln;
+                elseif coln < 19
+                    colnhf= ceil(colnend/3);
+                    colmhf = 3;
+                    coln1 = coln;
+                elseif coln < 25
+                    colnhf= ceil(colnend/4);
+                    colmhf = 4;
+                    coln1 = coln;
+                elseif coln < 50
+                    colnhf= ceil(24/4);
+                    colmhf = 4;
+                    coln1 = 25;
+                else
+                    coln = 49;
+                    colnhf = 6;
+                    colmhf = 4;
+                end
+                for colni = 2:coln1
+                    subplot(colnhf,colmhf,colni-1)
+                    plot(data_filterout(:,1),data_filterout(:,colni),'LineWidth',1)
+                    set(gca,'XMinorTick','on','YMinorTick','on')
+                    set(figf2,'Name',[dat_name,ext],'NumberTitle','off')
+
+                    if or (handles.lang_choice == 0, get(handles.main_unit_en,'Value') == 0)
+                        if handles.unit_type == 0
+                            xlabel(['Unit (',handles.unit,')'])
+                        elseif handles.unit_type == 1
+                            xlabel(['Depth (',handles.unit,')'])
+                        else
+                            xlabel(['Time (',handles.unit,')'])
+                        end
+                    else
+                        if handles.unit_type == 0
+                            xlabel([main34,' (',handles.unit,')'])
+                        elseif handles.unit_type == 1
+                            xlabel([main23,' (',handles.unit,')'])
+                        else
+                            xlabel([main21, ' (',handles.unit,')'])
+                        end
+                    end
+
+                    try
+                        title(data_header{1,colni})
+                        xlabel(data_header{1,1})
+                    catch
+                        if handles.unit_type == 0
+                            title(['Column #', num2str(colni)], 'Interpreter', 'none')
+                        else
+                            title([a39, num2str(colni),a40], 'Interpreter', 'none')
+                        end
+                    end
+                end
+                set(gcf,'color','w');
+                if coln >= 25
+                    fig3 = figure;
+                    for colni = 26:coln
+                        subplot(colnhf,colmhf,colni-25)                       
+                        
+                        plot(data_filterout(:,1),data_filterout(:,colni),'LineWidth',1)
+                        set(gca,'XMinorTick','on','YMinorTick','on')
+                        set(figf2,'Name',[dat_name,ext],'NumberTitle','off')
+
+                        if or (handles.lang_choice == 0, get(handles.main_unit_en,'Value') == 0)
+                            if handles.unit_type == 0
+                                xlabel(['Unit (',handles.unit,')'])
+                            elseif handles.unit_type == 1
+                                xlabel(['Depth (',handles.unit,')'])
+                            else
+                                xlabel(['Time (',handles.unit,')'])
+                            end
+                        else
+                            if handles.unit_type == 0
+                                xlabel([main34,' (',handles.unit,')'])
+                            elseif handles.unit_type == 1
+                                xlabel([main23,' (',handles.unit,')'])
+                            else
+                                xlabel([main21, ' (',handles.unit,')'])
+                            end
+                        end
+
+                        try
+                            title(data_header{1,colni})
+                            xlabel(data_header{1,1})
+                        catch
+                            if handles.unit_type == 0
+                                title(['Column #', num2str(colni)], 'Interpreter', 'none')
+                            else
+                                title([a39, num2str(colni),a40], 'Interpreter', 'none')
+                            end
+                        end
+                    end
+                end
+                set(gcf,'color','w');
+            end
+        
+        catch
+            plot(data_filterout(:,1),data_filterout(:,2:end),'LineWidth',1)
+        end
+    end
+
+end
 guidata(hObject,handles)
 
 
-function [paths,names] = AC_plotSelection(selected,handles,mode)
-% Classify every selection by its full path, independently of other files.
-paths = {};
-names = {};
-if isempty(selected)
-    return
-end
-GETac_pwd;
-for i = 1:numel(selected)
-    name = strrep2(char(selected{i}),'<HTML><FONT color="blue">','</FONT></HTML>');
-    p = fullfile(ac_pwd,name);
-    [~,~,ext] = fileparts(p);
-    if ~isfile(p)
-        continue
-    end
-    ext = lower(ext);
-    try
-        if any(strcmpi(ext,handles.filetype))
-            paths{end+1} = p; %#ok<AGROW>
-            names{end+1} = name; %#ok<AGROW>
-        elseif mode > 0 && any(strcmp(ext,{'.bmp','.gif','.jpg','.jpeg','.png','.tif','.tiff'}))
-            AC_plotImage(p,name);
-        elseif mode == 2 && strcmp(ext,'.fig')
-            openfig(p,'new');
-        elseif mode == 2 && any(strcmp(ext,{'.pdf','.ai','.ps'}))
-            open(p);
-        end
-    catch ME
-        warning('Acycle:Plot:PreviewFailed','%s: %s',name,ME.message);
-    end
-end
-
-
-function AC_plotImage(filename,name)
-info = imfinfo(filename);
-[img,map] = imread(filename);
-if strcmp(info(1).ColorType,'CIELab')
-    lab = double(img);
-    lab(:,:,1) = lab(:,:,1) * (100/255);
-    lab(:,:,2:3) = lab(:,:,2:3)-128;
-    fig = figure('Color','w','Name',name,'NumberTitle','off');
-    channels = {'L*','a*','b*'};
-    limits = {[0,100],[-128,127],[-128,127]};
-    for k = 1:3
-        ax = subplot(3,1,k,'Parent',fig);
-        imshow(lab(:,:,k),limits{k},'Parent',ax);
-        title(ax,channels{k})
-    end
-    [~,base,ext] = fileparts(name);
-    fig = figure('Color','w','Name',[base,'Lab2RGB',ext],'NumberTitle','off');
-    imshow(lab2rgb(lab),'Parent',axes(fig));
-else
-    fig = figure('Color','w','Name',name,'NumberTitle','off');
-    ax = axes(fig);
-    if isempty(map)
-        [previousWarning,previousId] = lastwarn;
-        restoreWarning = onCleanup(@()lastwarn(previousWarning,previousId)); %#ok<NASGU>
-        lastwarn('','')
-        imshow(img,'Parent',ax);
-        [~,id] = lastwarn;
-        if contains(id,'imshow','IgnoreCase',true)
-            close(fig)
-            imscrollpanel_ac(filename);
-        end
-    else
-        imshow(img,map,'Parent',ax);
-    end
-end
-
-
-function label = AC_plotCoordinateLabel(handles)
-keys = {'main34','main23','main21'};
-labels = {'Unit','Depth','Time'};
-i = handles.unit_type+1;
-if handles.lang_choice > 0 && get(handles.main_unit_en,'Value') ~= 0
-    labels{i} = AC_plotText(handles,keys{i},labels{i});
-end
-label = [labels{i},' (',handles.unit,')'];
-
-
-function label = AC_plotText(handles,key,fallback)
-label = fallback;
-if handles.lang_choice > 0
-    index = find(strcmp(handles.lang_id,key),1);
-    if ~isempty(index)
-        label = handles.lang_var{index};
-    end
-end
-
-
-function AC_plotSkippedFiles(skipped,tool)
-if ~isempty(skipped)
-    warndlg([{'Could not plot the following files:'}; skipped(:)],tool);
-end
-
-
 % --- Executes during object creation, after setting all properties.
-
-
 function menu_basic_CreateFcn(hObject, eventdata, handles)
 % hObject    handle to axes_refresh (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
@@ -2801,16 +2975,12 @@ function menu_findupdates_Callback(~, ~, handles)
 % hObject    handle to menu_findupdates (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-try
-    ac_update_manager('manual',handles.acfigmain);
-catch
-    % A manual fallback remains useful on MATLAB releases that cannot run
-    % background workers. It opens only the mainland-accessible website.
-    downloadsURL = 'https://acycle.org/downloads/';
-    opener = AC_helpTargetOpener(handles);
-    if ~AC_openHelpTarget(downloadsURL,opener)
-        AC_helpOpenError('Find Updates',downloadsURL);
-    end
+downloadsURL = 'https://acycle.org/downloads/';
+downloadsFallbackURL = 'https://github.com/mingsongli/acycle/releases';
+opener = AC_helpTargetOpener(handles);
+if ~AC_openHelpTarget(downloadsURL,opener) && ...
+        ~AC_openHelpTarget(downloadsFallbackURL,opener)
+    AC_helpOpenError('Find Updates',downloadsURL);
 end
 
 % --------------------------------------------------------------------
@@ -3218,18 +3388,14 @@ for nploti = 1:nplot
                     clip_value = str2double(answer{1});
                     clip_high  = str2double(answer{2});
                     clip_set  = str2double(answer{3});
-                    if ~isreal(clip_value) || ~isfinite(clip_value) || ~ismember(clip_high,[0 1]) || ...
-                            ~ismember(clip_set,[0 1 2])
-                        errordlg('Enter a finite threshold, 0 or 1 for keep high/low, and 0, 1 or 2 for clipped values.','Clipping');
-                        continue
-                    end
 
                     time = data(:,1);
                     y = data(:,2);
                     
                     if clip_high == 1
                         if clip_set == 0
-                            y(y<clip_value) = 0;
+                            y(y<clip_value) = clip_value;
+                            y = y - clip_value;
                             name1 = [dat_name,'-clip<',num2str(clip_value),'-0',ext];
                         elseif clip_set ==1
                             time(y<clip_value) = [];
@@ -3248,7 +3414,8 @@ for nploti = 1:nplot
                         
                     else
                         if clip_set == 0
-                            y(y>clip_value) = 0;
+                            y(y>clip_value) = clip_value;
+                            y = y - clip_value;
                             name1 = [dat_name,'-clip>',num2str(clip_value),'-0',ext];
                         elseif clip_set ==1
                             time(y>clip_value) = [];
@@ -3499,10 +3666,24 @@ for nploti = 1:nplot
             [~,dat_name,ext] = fileparts(data_name);
         if sum(strcmp(ext,handles.filetype)) > 0
             try
-                data = AC_readFirstTwoNumericColumns(data_name);
-            catch ME
-                errordlg(ME.message,'Derivative');
-                continue
+                fid = fopen(data_name);
+                data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', NaN);
+                fclose(fid);
+                if iscell(data_ft)
+                    try
+                        data = cell2mat(data_ft);
+                    catch
+                        fid = fopen(data_name,'at');
+                        fprintf(fid,'%d\n',[]);
+                        fclose(fid);
+                        fid = fopen(data_name);
+                        data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', Inf);
+                        fclose(fid);
+                        data = cell2mat(data_ft);
+                    end
+                end
+            catch
+                data = load(data_name);
             end
             if handles.lang_choice == 0
                 prompt = {'Derivative (1=1st, 2=2nd ...)'};
@@ -3517,34 +3698,28 @@ for nploti = 1:nplot
             answer = inputdlg(prompt,dlg_title,num_lines,defaultans,options);
             if ~isempty(answer)
                 derivative_n = str2double(answer{1});
-                data = sortrows(data(all(isfinite(data),2),:),1);
-                if ~isreal(derivative_n) || ~isfinite(derivative_n) || derivative_n < 1 || ...
-                        derivative_n ~= fix(derivative_n) || derivative_n >= size(data,1)
-                    errordlg('Derivative order must be a positive integer smaller than the number of valid rows.','Derivative');
-                    continue
+                % check
+                int_gt_0 = @(n) (rem(n,1) == 0) & (n > 0);
+                math_derivative = int_gt_0(derivative_n);
+
+                if math_derivative == 1
+                    data = data(~any(isnan(data),2),:); % remove NaN values
+                    data = sortrows(data);
+                    time  = data(:,1);
+                    value = data(:,2);
+                    for i=1:derivative_n
+                        value= diff(value)./diff(time);
+                        time = time(1:length(time)-1,1);
+                    end
+                    data1 = [time,value];
+                    % remember settings
+                    handles.math_derivative = derivative_n;
+                    name1 = [dat_name,'_',num2str(derivative_n),'derv',ext];
+                    CDac_pwd
+                    dlmwrite(name1, data1, 'delimiter', ' ', 'precision', 9);
+                    refreshcolor;
+                    cd(pre_dirML); % return to matlab view folder
                 end
-                x = data(:,1);
-                if any(diff(x) <= 0)
-                    errordlg('Depth/time values must not be duplicated.','Derivative');
-                    continue
-                end
-                value = data(:,2);
-                % Scaled divided differences reduce to the usual forward
-                % differences on a regular grid. Keep the left x label.
-                for i = 1:derivative_n
-                    value = diff(value) ./ ((x(1+i:end)-x(1:end-i))/i);
-                end
-                if any(~isfinite(value))
-                    errordlg('The derivative is not finite. Check the coordinate spacing and order.','Derivative');
-                    continue
-                end
-                data1 = [x(1:end-derivative_n),value];
-                handles.math_derivative = derivative_n;
-                name1 = [dat_name,'_',num2str(derivative_n),'derv',ext];
-                CDac_pwd
-                dlmwrite(name1, data1, 'delimiter', ' ', 'precision', 9);
-                refreshcolor;
-                cd(pre_dirML); % return to matlab view folder
             end
         end
         end
@@ -3937,17 +4112,8 @@ answer = inputdlg(prompt,dlg_title,num_lines,defaultans,options);
 if ~isempty(answer)
     t1 = str2double(answer{1});
     t2 = str2double(answer{2});
-    if ~isreal(t1) || ~isreal(t2) || ~isfinite(t1) || ~isfinite(t2) || ...
-            t1 < 0 || t1 > t2 || t2 > 5320
-        errordlg('Enter a start and end age with 0 <= start <= end <= 5320 ka.',dlg_title);
-        return
-    end
-    LR04stack = load(AC_bundledExamplePath('LR04stack5320ka.txt'));
+    LR04stack = load('LR04stack5320ka.txt');
     LR04stack_s = select_interval(LR04stack,t1,t2);
-    if isempty(LR04stack_s)
-        errordlg('The selected interval contains no LR04 sample. Choose a wider interval.',dlg_title);
-        return
-    end
     figure;
     plot(LR04stack_s(:,1),LR04stack_s(:,2),'LineWidth',1);
     if or (handles.lang_choice == 0, get(handles.main_unit_en,'Value') == 0)
@@ -3961,71 +4127,190 @@ if ~isempty(answer)
     end
     set(gca,'XMinorTick','on','YMinorTick','on')
     filename = ['LR04_Stack_',num2str(t1),'_',num2str(t2),'ka.txt'];
-    temporaryFile = [tempname,'.txt'];
-    removeTemporary = onCleanup(@()AC_removeBasicSeriesTemporary(temporaryFile));
-    dlmwrite(temporaryFile, LR04stack_s, 'delimiter', ' ', 'precision', 9);
-    [~,handles] = AC_storeBasicSeries({temporaryFile},handles,{filename});
+    % cd ac_pwd dir
+    CDac_pwd
+    dlmwrite(filename, LR04stack_s, 'delimiter', ' ', 'precision', 9);
+    refreshcolor;
+    cd(pre_dirML); % return to matlab view folder
 end
 guidata(hObject, handles);
 
 % --------------------------------------------------------------------
-function menu_plotn_Callback(hObject, ~, handles)
-AC_plotStandardized(hObject,handles,0);
+function menu_plotn_Callback(hObject, eventdata, handles)
+% hObject    handle to menu_plotn (see GCBO)
+% eventdata  reserved - to be defined in a future version of MATLAB
+% handles    structure with handles and user data (see GUIDATA)
+[contents,plot_selected,handles] = getMainListSelection(handles);
+if isempty(plot_selected)
+    return
+end
+nplot = length(plot_selected);   % length
 
 
-function menu_plotn2_Callback(hObject, ~, handles)
-AC_plotStandardized(hObject,handles,2);
+%language
+lang_id = handles.lang_id;
+if handles.lang_choice > 0
+    [~, locb1] = ismember('main21',lang_id);
+    main21 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main23',lang_id);
+    main23 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main34',lang_id);
+    main34 = handles.lang_var{locb1};
+end
 
-
-function AC_plotStandardized(hObject,handles,offset)
-[contents,selected,handles] = getMainListSelection(handles);
-[paths,names] = AC_plotSelection(contents(selected),handles,0);
-ax = [];
-titles = {};
-skipped = {};
-xBounds = [Inf,-Inf];
-for i = 1:numel(paths)
-    try
-        dat = AC_readFirstTwoNumericColumns(paths{i});
-        dat = dat(all(isfinite(dat),2),:);
-        scale = std(dat(:,2));
-        if size(dat,1) < 2 || ~isfinite(scale) || scale <= 0
-            error('Acycle:Plot:UndefinedStandardization', ...
-                'Standardization needs at least two finite values with nonzero variance.');
+% check
+for i = 1:nplot
+    plot_no = plot_selected(i);
+    plot_filter_s = char(contents(plot_no));
+    plot_filter_s = strrep2(plot_filter_s, '<HTML><FONT color="blue">', '</FONT></HTML>');
+    GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+    if isdir(plot_filter_s)
+        return
+    else
+        [~,~,ext] = fileparts(plot_filter_s);
+        if sum(strcmp(ext,handles.filetype)) > 0
+            check = 1; % selection can be executed 
+        else
+            return
         end
-        y = (dat(:,2)-mean(dat(:,2)))/scale;
-    catch ME
-        skipped{end+1} = sprintf('%s: %s',names{i},ME.message); %#ok<AGROW>
-        continue
     end
-    if isempty(ax)
-        ax = axes(figure);
-        hold(ax,'on')
-    end
-    plot(ax,dat(:,1),y-offset*numel(titles),'LineWidth',1);
-    titles{end+1} = names{i}; %#ok<AGROW>
-    xBounds = [min(xBounds(1),min(dat(:,1))),max(xBounds(2),max(dat(:,1)))];
 end
-if ~isempty(ax)
-    set(ax,'XMinorTick','on','YMinorTick','on')
-    hold(ax,'off')
-    title(ax,titles,'Interpreter','none')
-    xlabel(ax,AC_plotCoordinateLabel(handles))
-    if offset ~= 0 && xBounds(1) < xBounds(2)
-        xlim(ax,xBounds)
+
+if check == 1
+    figure;
+    hold on;
+    for i = 1:nplot
+        plot_no = plot_selected(i);
+            plot_filter_s = char(contents(plot_no));
+            GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+    try
+        fid = fopen(plot_filter_s);
+        data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', NaN);
+        fclose(fid);
+        if iscell(data_ft)
+            dat = cell2mat(data_ft);
+        end
+    catch
+        dat = load(plot_filter_s);
     end
-elseif ~isempty(paths)
-    warndlg('No selected series has enough finite, nonconstant values.','Plot Standardized');
-end
-if ~isempty(ax)
-    AC_plotSkippedFiles(skipped,'Plot Standardized');
+            
+            
+            dat = dat(~any(isnan(dat),2),:);
+            dat(:,2) = (dat(:,2)-mean(dat(:,2)))/std(dat(:,2));
+            plot(dat(:,1),dat(:,2),'LineWidth',1);
+    end
+    set(gca,'XMinorTick','on','YMinorTick','on')
+    hold off
+    title(contents(plot_selected), 'Interpreter', 'none')
+    if or (handles.lang_choice == 0, get(handles.main_unit_en,'Value') == 0)
+        if handles.unit_type == 0
+            xlabel(['Unit (',handles.unit,')'])
+        elseif handles.unit_type == 1
+            xlabel(['Depth (',handles.unit,')'])
+        else
+            xlabel(['Time (',handles.unit,')'])
+        end
+    else
+        if handles.unit_type == 0
+            xlabel([main34,' (',handles.unit,')'])
+        elseif handles.unit_type == 1
+            xlabel([main23,' (',handles.unit,')'])
+        else
+            xlabel([main21,' (',handles.unit,')'])
+        end
+    end
 end
 guidata(hObject,handles)
 
+% --------------------------------------------------------------------
+function menu_plotn2_Callback(hObject, eventdata, handles)
+% hObject    handle to menu_plotn2 (see GCBO)
+% eventdata  reserved - to be defined in a future version of MATLAB
+% handles    structure with handles and user data (see GUIDATA)
+[contents,plot_selected,handles] = getMainListSelection(handles);
+if isempty(plot_selected)
+    return
+end
+nplot = length(plot_selected);   % length
+
+%language
+lang_id = handles.lang_id;
+if handles.lang_choice > 0
+    [~, locb1] = ismember('main21',lang_id);
+    main21 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main23',lang_id);
+    main23 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main34',lang_id);
+    main34 = handles.lang_var{locb1};
+end
+% check
+for i = 1:nplot
+    plot_no = plot_selected(i);
+    plot_filter_s = char(contents(plot_no));
+    plot_filter_s = strrep2(plot_filter_s, '<HTML><FONT color="blue">', '</FONT></HTML>');
+    GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+    if isdir(plot_filter_s)
+        return
+    else
+        [~,~,ext] = fileparts(plot_filter_s);
+        if sum(strcmp(ext,handles.filetype)) > 0
+            check = 1; % selection can be executed 
+        else
+            return
+        end
+    end
+end
+
+if check == 1
+    xlimit = zeros(nplot,2);
+    figure;
+    hold on;
+    for i = 1:nplot
+        plot_no = plot_selected(i);
+            plot_filter_s = char(contents(plot_no));
+            GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+         try
+            fid = fopen(plot_filter_s);
+            data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', NaN);
+            fclose(fid);
+            if iscell(data_ft)
+                dat = cell2mat(data_ft);
+            end
+        catch
+            dat = load(plot_filter_s);
+         end 
+            
+        dat = dat(~any(isnan(dat),2),:);
+        dat(:,2) = (dat(:,2)-mean(dat(:,2)))/std(dat(:,2));
+        plot(dat(:,1),dat(:,2) - 2*(i-1),'LineWidth',1);  % modify to fit with the order of title
+        xlimit(i,:) = [dat(1,1) dat(length(dat(:,1)),1)];
+    end
+    set(gca,'XMinorTick','on','YMinorTick','on')
+    hold off
+    title(contents(plot_selected), 'Interpreter', 'none')
+    xlim([min(xlimit(:,1)) max(xlimit(:,2))])
+    if or (handles.lang_choice == 0, get(handles.main_unit_en,'Value') == 0)
+        if handles.unit_type == 0
+            xlabel(['Unit (',handles.unit,')'])
+        elseif handles.unit_type == 1
+            xlabel(['Depth (',handles.unit,')'])
+        else
+            xlabel(['Time (',handles.unit,')'])
+        end
+    else
+        if handles.unit_type == 0
+            xlabel([main34,' (',handles.unit,')'])
+        elseif handles.unit_type == 1
+            xlabel([main23,' (',handles.unit,')'])
+        else
+            xlabel([main21,' (',handles.unit,')'])
+        end
+    end
+
+end
+guidata(hObject,handles)
 
 % --------------------------------------------------------------------
-
-
 function menu_rename_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_rename (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
@@ -4212,11 +4497,6 @@ if nplot == 1
             if ~isempty(answer)
                 ymin_cut = str2double(answer{1});
                 ymax_cut = str2double(answer{2});
-                if ~isreal([ymin_cut ymax_cut]) || ~isfinite(ymin_cut) || ...
-                        ~isfinite(ymax_cut) || ymin_cut > ymax_cut
-                    errordlg('Enter finite bounds with minimum no greater than maximum.','Remove Peaks');
-                    return
-                end
                 [current_data]=depeaks(data,ymin_cut,ymax_cut); 
 
                 name1 = [dat_name,'-dpks',num2str(ymin_cut),'_',num2str(ymax_cut),ext];  % New name
@@ -4341,10 +4621,6 @@ if nplot == 1
             if ~isempty(answer)
                 period = str2double(answer{1});
                 pkstrough = str2double(answer{2});
-                if ~isfinite(period) || period <= 0 || ~ismember(pkstrough,[0,1])
-                    errordlg('Enter a positive period and choose 1 for peaks or 0 for troughs.','Build Age Model');
-                    return
-                end
                 %
                 data = data(~any(isnan(data),2),:); % remove NaN values
                 data = sortrows(data);  % sort first column
@@ -4361,10 +4637,6 @@ if nplot == 1
                 end
 
                 [nrow, ~] = size(datapks);
-                if nrow < 2
-                    errordlg('At least two selected peaks or troughs are required.','Build Age Model');
-                    return
-                end
                 
                 % age model
                 datapksperiod = 1:nrow;
@@ -4386,9 +4658,9 @@ if nplot == 1
                 agemodelfull = zeros(nrow+2,2);
                 agemodelfull(2:end-1,:) = agemodel;
                 agemodelfull(1,1) = data(1,1);
-                agemodelfull(1,2) = datapksperiod(1) - (agemodelfull(2,1)-agemodelfull(1,1)) / sedrate(1,2);
+                agemodelfull(1,2) = datapksperiod(1) - (agemodelfull(2,1)-agemodelfull(1,1)) * sedrate(1,2);
                 agemodelfull(end,1) = data(end,1);
-                agemodelfull(end,2) = datapksperiod(end) + (agemodelfull(end,1)-agemodelfull(end-1,1)) / sedrate(end,2);
+                agemodelfull(end,2) = datapksperiod(end) + (agemodelfull(end,1)-agemodelfull(end-1,1)) * sedrate(end,2);
 
                 name1 = [dat_name,'-agemodel-',num2str(period),'_',plot_filter_s,ext];
                 name2 = [dat_name,'-sed.rate-',num2str(period),'_',plot_filter_s,ext];
@@ -4538,6 +4810,8 @@ if handles.lang_choice > 0
     a130 = handles.lang_var{locb1};
     [~, locb1] = ismember('a131',lang_id);
     a131 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a132',lang_id);
+    a132 = handles.lang_var{locb1};
 end
 
 if nplot == 1
@@ -4546,51 +4820,43 @@ if nplot == 1
     GETac_pwd; data_name = fullfile(ac_pwd,data_name);
         if isdir(data_name) == 1
         else
-            [~,~,ext] = fileparts(data_name);
+            [~,dat_name,ext] = fileparts(data_name);
         if sum(strcmp(ext,handles.filetype)) > 0
 
-            try
-                data = AC_readFirstTwoNumericColumns(data_name);
-            catch ME
-                errordlg(ME.message,'Find Max/Min');
-                return
+        try
+            fid = fopen(data_name);
+            data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', NaN);
+            fclose(fid);
+            if iscell(data_ft)
+                data = cell2mat(data_ft);
             end
-            data = data(all(isfinite(data),2),:);
-            if isempty(data)
-                errordlg('No finite depth/time and value pairs were found in the first two columns.','Find Max/Min');
-                return
-            end
+        catch
+            data = load(data_name);
+        end 
         
             x = data(:,1);
             if handles.lang_choice == 0
-                dlg_title = 'Find Max/Min (column 1: depth/time; column 2: value)';
-                prompt = {'Interval start','Interval end','Max or Min (1 = max, 0 = min)'};
+                dlg_title = 'Find Max/Min value and indice';
+                prompt = {'Interval start','Interval end','Max or Min (1 = max, else = min)','Tested column'};
             else
                 dlg_title = a130;
-                prompt = {dd16,dd17,a131};
+                prompt = {dd16,dd17,a131,a132};
             end
             num_lines = 1;
-            defaultans = {num2str(min(x),17),num2str(max(x),17),'1'};
+            defaultans = {num2str(min(x)),num2str(max(x)),'1','2'};
             options.Resize='on';
             answer = inputdlg(prompt,dlg_title,num_lines,defaultans,options);
             if ~isempty(answer)
                 t1 = str2double(answer{1});
                 t2 = str2double(answer{2});
                 maxmin = str2double(answer{3});
-                if ~isreal([t1,t2]) || ~isfinite(t1) || ~isfinite(t2) || t1 > t2 || ~ismember(maxmin,[0,1])
-                    errordlg('Enter ordered finite interval limits and 1 (max) or 0 (min).','Find Max/Min');
-                    return
-                end
-                dat = data(data(:,1) >= t1 & data(:,1) <= t2,:);
-                if isempty(dat)
-                    errordlg('There are no valid values in this interval.','Find Max/Min');
-                    return
-                end
-                y = dat(:,2);
+                ind = str2double(answer{4});
+                [dat] = select_interval(data,t1,t2);
+                y = dat(:,ind);
                 if maxmin == 1  
-                    [~,i] = max(y);
+                    [m,i] = max(y);
                 else
-                    [~,i] = min(y);
+                    [m,i] = min(y);
                 end
                 disp(dat(i,:))
             end
@@ -4598,15 +4864,6 @@ if nplot == 1
         end
 end
 guidata(hObject, handles);
-
-
-function data = AC_readFirstTwoNumericColumns(filename)
-% Restrict each input record to columns 1 and 2, even with trailing fields.
-options = detectImportOptions(filename,'FileType','text', ...
-    'NumVariables',2,'ReadVariableNames',false);
-options.ExtraColumnsRule = 'ignore';
-options = setvartype(options,1:2,'double');
-data = readmatrix(filename,options);
 
 
 % --------------------------------------------------------------------
@@ -4772,7 +5029,6 @@ if nplot == 1
             if sum(strcmp(ext,{'.bmp','.BMP','.gif','.GIF','.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.tiff','.TIF','.TIFF'})) > 0
 
                 imfinfo1 = imfinfo(data_name); % image information
-                imfinfo1 = imfinfo1(1); % imread displays the first frame
                 supportcolor = {'grayscale', 'truecolor'};
                 
                 if strcmp(imfinfo1.ColorType,'CIELab')
@@ -4802,7 +5058,6 @@ if nplot == 1
                 elseif any(strcmp(supportcolor,imfinfo1.ColorType))
                     im_name = imread(data_name);
                     hFig1 = figure;
-                    lastwarn('','')
                     imshow(im_name);
                     set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
                     [warnMsg, warnId] = lastwarn;
@@ -4813,14 +5068,10 @@ if nplot == 1
                 else
                     try
                         % GRB and Grayscale supported here
-                        [im_name,palette] = imread(data_name);
+                        im_name = imread(data_name);
                         hFig1 = figure;
-                        lastwarn('','')
-                        if isempty(palette)
-                            imshow(im_name);
-                        else
-                            imshow(im_name,palette);
-                        end
+                        lastwarn('') % Clear last warning message
+                        imshow(im_name);
                         set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
                         [warnMsg, warnId] = lastwarn;
                         if ~isempty(warnMsg)
@@ -5017,14 +5268,9 @@ if nplot == 1
             [~,dat_name,ext] = fileparts(data_name);
             if sum(strcmp(ext,{'.bmp','.BMP','.gif','.GIF','.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.tiff','.TIF','.TIFF'})) > 0
                 %try
+                hwarn = warndlg(dd01);
                 I = imread(data_name);
                 imfinfo1 = imfinfo(data_name); % image information
-                imfinfo1 = imfinfo1(1);
-                if ~ismember(imfinfo1.ColorType,{'CIELab','grayscale','truecolor'})
-                    warndlg('Image Profile requires grayscale, RGB, or CIE Lab. Convert indexed images to RGB first.');
-                    return
-                end
-                hwarn = warndlg(dd01);
                 figI = figure;
                 lastwarn('') % Clear last warning message
 
@@ -5535,22 +5781,17 @@ for i = 1:nplot
 end
 
 if check == 1
-    plot_filter_s2 = strrep2(char(contents(plot_selected(1))), ...
-        '<HTML><FONT color="blue">', '</FONT></HTML>');
+    plot_filter_s2 = char(contents(plot_selected(1)));
     GETac_pwd; plot_filter_s2 = fullfile(ac_pwd,plot_filter_s2);
     dat_new = load(plot_filter_s2);
-    for i = 2:nplot
+    for i = 1:nplot
         plot_no = plot_selected(i);
-        plot_filter_s = strrep2(char(contents(plot_no)), ...
-            '<HTML><FONT color="blue">', '</FONT></HTML>');
+        plot_filter_s = char(contents(plot_no));
         data_filterout = load(fullfile(ac_pwd,plot_filter_s));
-        if size(dat_new,2) ~= size(data_filterout,2)
-            errordlg('The selected files must have the same number of columns.','Merge Series');
-            return
-        end
         dat_new = [dat_new; data_filterout];
+        dat_merge = sortrows(dat_new);
     end
-    dat_merge = findduplicate(sortrows(dat_new));
+    dat_merge = findduplicate(dat_merge);
     CDac_pwd
     dlmwrite('mergedseries.txt', dat_merge, 'delimiter', ' ', 'precision', 9);
 refreshcolor;
@@ -5591,21 +5832,21 @@ for i = 1:nplot
 end
 
 if check == 1
-    names = contents(plot_selected);
-    first = strrep2(char(names(1)),'<HTML><FONT color="blue">','</FONT></HTML>');
-    second = strrep2(char(names(2)),'<HTML><FONT color="blue">','</FONT></HTML>');
-    GETac_pwd;
-    a = load(fullfile(ac_pwd,first));
-    b = load(fullfile(ac_pwd,second));
-    if isempty(a) || isempty(b) || size(a,2) < 2 || size(b,2) < 2 || ...
-            ~all(isfinite(a(:,1))) || ~isequal(a(:,1),b(:,1))
-        errordlg('Select two series with the same finite coordinates in the same order.','Multiply Series');
-        return
+    plot_filter_s2 = char(contents(plot_selected(1)));
+    GETac_pwd; plot_filter_s2 = fullfile(ac_pwd,plot_filter_s2);
+    dat_new = load(plot_filter_s2);
+    dat_new1 = dat_new;
+    dat_new2 = dat_new;
+    for i = 1:nplot
+        plot_no = plot_selected(i);
+        plot_filter_s = char(contents(plot_no));
+        data_filterout = load(fullfile(ac_pwd,plot_filter_s));
+        dat_new1 = [dat_new(:,1),  dat_new1(:,2).* data_filterout(:,2)];
+        dat_new2 = [data_filterout(:,1),  dat_new2(:,2).* data_filterout(:,2)];
     end
-    product = [a(:,1),a(:,2).*b(:,2)];
     CDac_pwd
-    dlmwrite('multipliedseries1.txt', product, 'delimiter', ' ', 'precision', 9);
-    dlmwrite('multipliedseries2.txt', product, 'delimiter', ' ', 'precision', 9);
+    dlmwrite('multipliedseries1.txt', dat_new1, 'delimiter', ' ', 'precision', 9);
+    dlmwrite('multipliedseries2.txt', dat_new2, 'delimiter', ' ', 'precision', 9);
 refreshcolor;
 cd(pre_dirML); % return to matlab view folder
 end
@@ -5676,21 +5917,7 @@ for nploti = 1:nplot
         dataempty = str2double(answer{3});
         dataApply2ALL = str2double(answer{4});
 
-        flags = [datasort dataunique dataempty dataApply2ALL];
-        if ~all(ismember(flags,[0 1]))
-            errordlg('Enter 0 or 1 for each option.','Sort, Unique & Remove empty');
-            continue
-        end
-        if ~any(flags(1:3))
-            % A selection of no operations must never rewrite the input.
-            if dataApply2ALL
-                break
-            end
-            continue
-        end
         if dataApply2ALL == 1
-            callerDir = pwd;
-            wroteSortedData = false;
             for nploti = 1:nplot
             % Apply settings to all data
                 data_name_all = (contents(plot_selected));
@@ -5704,7 +5931,6 @@ for nploti = 1:nplot
                     disp([a49, data_name]);
                 end
                 data_error = 0;
-                data = []; % Never carry a previous file into this iteration.
                 if isdir(data_name) == 1
                 else
                     [~,dat_name,ext] = fileparts(data_name);
@@ -5721,9 +5947,7 @@ for nploti = 1:nplot
                                     data = table2array(T);
                                     disp(['Load data ',data_name,' with header ...'])
                                 else
-                                    warning('Acycle:SortNonNumericData', ...
-                                        'Skipped non-numeric or mixed-type data: %s',data_name);
-                                    data_error = 1;
+                                    disp('Data contains non-numeric values or multiple data types.');
                                 end
                             catch
                                 fid = fopen(data_name);
@@ -5755,19 +5979,22 @@ for nploti = 1:nplot
                                 end
                             end
                         end
-                        if data_error == 1 || isempty(data)
+                        if data_error ==1
                         else
-                            data = applyMathSortOptions(data,datasort,dataunique,dataempty);
+                            data = data(~any(isnan(data),2),:); % remove NaN values
                             if datasort == 1
+                                data = sortrows(data);
                                 name1 = [dat_name,'-so'];
                             end
                             if dataunique == 1
+                                data=findduplicate(data);
                                 name1 = [dat_name,'-u'];  % New name
                             end
                             if (datasort + dataunique) == 2
                                 name1 = [dat_name,'-su'];  % New name
                             end
                             if dataempty == 1
+                                data(any(isinf(data),2),:) = [];
                                 if (datasort + dataunique) > 0
                                     name1 = [name1,'e'];  % New name
                                 else
@@ -5786,16 +6013,12 @@ for nploti = 1:nplot
 
                             CDac_pwd
                             dlmwrite(name2, data, 'delimiter', ' ', 'precision', 9);
-                            wroteSortedData = true;
                         end
                     end
                 end
             end
-            if wroteSortedData
-                refreshcolor;
-            end
-            cd(callerDir); % return to matlab view folder
-            guidata(hObject,handles);
+            refreshcolor;
+            cd(pre_dirML); % return to matlab view folder
             return
         else
             data_name_all = (contents(plot_selected));
@@ -5809,7 +6032,6 @@ for nploti = 1:nplot
                 disp([a49, data_name]);
             end
             data_error = 0;
-            data = []; % Isolate independently prompted files as well.
             if isdir(data_name) == 1
             else
                 [~,dat_name,ext] = fileparts(data_name);
@@ -5855,19 +6077,22 @@ for nploti = 1:nplot
                             end
                         end
                     end
-                    if data_error == 1 || isempty(data)
+                    if data_error == 1
                     else
-                        data = applyMathSortOptions(data,datasort,dataunique,dataempty);
+                        data = data(~any(isnan(data),2),:); % remove NaN values
                         if datasort == 1
+                            data = sortrows(data);
                             name1 = [dat_name,'-so'];
                         end
                         if dataunique == 1
+                            data=findduplicate(data);
                             name1 = [dat_name,'-u'];  % New name
                         end
                         if (datasort + dataunique) == 2
                             name1 = [dat_name,'-su'];  % New name
                         end
                         if dataempty == 1
+                            data(any(isinf(data),2),:) = [];
                             if (datasort + dataunique) > 0
                                 name1 = [name1,'e'];  % New name
                             else
@@ -5896,33 +6121,6 @@ for nploti = 1:nplot
 end
 guidata(hObject, handles);
 
-
-% --------------------------------------------------------------------
-function data = applyMathSortOptions(data,doSort,doUnique,removeEmpty)
-% Missing-data removal is independent of sorting and duplicate averaging.
-if removeEmpty
-    data(any(~isfinite(data),2),:) = [];
-end
-if doSort
-    data = sortrows(data);
-end
-if doUnique && ~isempty(data)
-    % Unknown coordinates cannot establish a duplicate. Keep those rows
-    % intact rather than passing them to FINDDUPLICATE's x==x comparison.
-    known = isfinite(data(:,1));
-    grouped = data(known,:);
-    if size(grouped,2) == 1
-        grouped = unique(grouped);
-    else
-        grouped = findduplicate(grouped);
-    end
-    if size(grouped,1) < nnz(known)
-        data = [grouped;data(~known,:)];
-        if doSort && any(~known)
-            data = sortrows(data);
-        end
-    end
-end
 
 % --------------------------------------------------------------------
 function menu_sr2age_Callback(hObject, ~, handles)
@@ -5967,51 +6165,217 @@ guidata(hObject, handles);
 
 
 % --------------------------------------------------------------------
-function menu_plotpro_2d_Callback(hObject, ~, handles)
-[contents,selected,handles] = getMainListSelection(handles);
-[paths,names] = AC_plotSelection(contents(selected),handles,1);
-valid = true(size(paths));
-first = [];
-for i = 1:numel(paths)
-    try
-        data = load(paths{i});
-        if ~isnumeric(data) || ~isreal(data) || size(data,2) < 2 || isempty(data)
-            error('Acycle:PlotPro:InvalidData','Expected at least two numeric columns.');
+function menu_plotpro_2d_Callback(hObject, eventdata, handles)
+% hObject    handle to menu_plotpro_2d (see GCBO)
+% eventdata  reserved - to be defined in a future version of MATLAB
+% handles    structure with handles and user data (see GUIDATA)
+
+[contents,plot_selected,handles] = getMainListSelection(handles);
+if isempty(plot_selected)
+    return
+end
+nplot = length(plot_selected);   % length
+
+%language
+lang_id = handles.lang_id;
+if handles.lang_choice > 0
+    [~, locb1] = ismember('dd01',lang_id);
+    dd01 = handles.lang_var{locb1};
+    [~, locb1] = ismember('dd24',lang_id);
+    dd24 = handles.lang_var{locb1};
+end
+
+% check
+for i = 1:nplot
+    plot_no = plot_selected(i);
+    plot_filter_s = char(contents(plot_no));
+    plot_filter_s = strrep2(plot_filter_s, '<HTML><FONT color="blue">', '</FONT></HTML>');
+    GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+    if isdir(plot_filter_s)
+        return
+    else
+        [~,dat_name,ext] = fileparts(plot_filter_s);
+        check = 0;
+        if sum(strcmp(ext,handles.filetype)) > 0
+            check = 1; % selection can be executed 
+        elseif sum(strcmp(ext,{'.bmp','.BMP','.gif','.GIF','.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.tiff','.TIF','.TIFF'})) > 0
+
+            imfinfo1 = imfinfo(plot_filter_s); % image information
+            supportcolor = {'grayscale', 'truecolor'};
+
+            if strcmp(imfinfo1.ColorType,'CIELab')
+                im_name = imread(plot_filter_s);
+
+                aDouble = double(im_name); 
+
+                cielab(:,:,1) = aDouble(:,:,1) ./ (255/100);
+                cielab(:,:,2) = aDouble(:,:,2)-128;
+                cielab(:,:,3) = aDouble(:,:,3)-128;
+                hFig1 = figure;                    
+                subplot(3,1,1)
+                imshow(cielab(:,:,1),[0 100])
+                title('L*')
+                subplot(3,1,2)
+                imshow(cielab(:,:,2),[-128 127])
+                title('a*')
+                subplot(3,1,3)
+                imshow(cielab(:,:,3),[-128 127])
+                title('b*')
+                set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
+
+                hFig2 = figure;
+                imshow(lab2rgb(cielab));
+                set(gcf,'Name',[dat_name,'Lab2RGB',ext],'NumberTitle','off')
+
+            elseif any(strcmp(supportcolor,imfinfo1.ColorType))
+                im_name = imread(plot_filter_s);
+                hFig1 = figure;
+                imshow(im_name);
+                set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
+                [warnMsg, warnId] = lastwarn;
+                if ~isempty(warnMsg)
+                    close(hFig1)
+                    imscrollpanel_ac(plot_filter_s);
+                end
+            else
+                try
+                    % GRB and Grayscale supported here
+                    im_name = imread(plot_filter_s);
+                    hFig1 = figure;
+                    lastwarn('') % Clear last warning message
+                    imshow(im_name);
+                    set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
+                    [warnMsg, warnId] = lastwarn;
+                    if ~isempty(warnMsg)
+                        close(hFig1)
+                        imscrollpanel_ac(data_name);
+                    end
+                catch
+                    if handles.lang_choice == 0
+                        warndlg('Image color space not supported. Convert to RGB or Grayscale')
+                    else
+                        warndlg(dd24)
+                    end
+                end
+            end
         end
-        if isempty(first)
-            first = data;
-        end
-    catch ME
-        warning('Acycle:PlotPro:SkippedFile','%s: %s',names{i},ME.message);
-        valid(i) = false;
     end
 end
-handles.plot_s = paths(valid);
-handles.nplot = numel(handles.plot_s);
-if handles.nplot > 0
-    GETac_pwd;
-    assignin('base','ac_pwd',ac_pwd);
-    handles.current_data = first;
+if check == 1
+    GETac_pwd; 
+    for i = 1: nplot
+        plot_no = plot_selected(i);
+        handles.plot_s{i} = fullfile(ac_pwd,char(contents(plot_no)));
+    end
+    assignin('base','ac_pwd',ac_pwd);  % save current folder
+    current_data = load(handles.plot_s{1});
+    handles.current_data = current_data;
     handles.dat_name = handles.plot_s{1};
-    guidata(hObject,handles);
+    handles.nplot = nplot;
+    guidata(hObject, handles);
     PlotPro2DLineGUI(handles);
 end
 
 
+
+
+
 % --------------------------------------------------------------------
-function menu_plotadv_Callback(hObject, ~, handles)
-[contents,selected,handles] = getMainListSelection(handles);
-[handles.plot_s,~] = AC_plotSelection(contents(selected),handles,1);
-handles.nplot = numel(handles.plot_s);
-if handles.nplot > 0
-    guidata(hObject,handles);
+function menu_plotadv_Callback(hObject, eventdata, handles)
+% hObject    handle to menu_plotadv (see GCBO)
+% eventdata  reserved - to be defined in a future version of MATLAB
+% handles    structure with handles and user data (see GUIDATA)
+
+[contents,plot_selected,handles] = getMainListSelection(handles);
+if isempty(plot_selected)
+    return
+end
+nplot = length(plot_selected);   % length
+check = 0;
+% check
+for i = 1:nplot
+    plot_no = plot_selected(i);
+    plot_filter_s = char(contents(plot_no));
+    plot_filter_s = strrep2(plot_filter_s, '<HTML><FONT color="blue">', '</FONT></HTML>');
+    GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+    if isdir(plot_filter_s)
+        return
+    else
+        [~,dat_name,ext] = fileparts(plot_filter_s);
+        check = 0;
+        if sum(strcmp(ext,handles.filetype)) > 0
+            check = 1; % selection can be executed 
+        elseif sum(strcmp(ext,{'.bmp','.BMP','.gif','.GIF','.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.tiff','.TIF','.TIFF'})) > 0
+            imfinfo1 = imfinfo(plot_filter_s); % image information
+            supportcolor = {'grayscale', 'truecolor'};
+
+            if strcmp(imfinfo1.ColorType,'CIELab')
+                im_name = imread(plot_filter_s);
+
+                aDouble = double(im_name); 
+
+                cielab(:,:,1) = aDouble(:,:,1) ./ (255/100);
+                cielab(:,:,2) = aDouble(:,:,2)-128;
+                cielab(:,:,3) = aDouble(:,:,3)-128;
+                hFig1 = figure;                    
+                subplot(3,1,1)
+                imshow(cielab(:,:,1),[0 100])
+                title('L*')
+                subplot(3,1,2)
+                imshow(cielab(:,:,2),[-128 127])
+                title('a*')
+                subplot(3,1,3)
+                imshow(cielab(:,:,3),[-128 127])
+                title('b*')
+                set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
+
+                hFig2 = figure;
+                imshow(lab2rgb(cielab));
+                set(gcf,'Name',[dat_name,'Lab2RGB',ext],'NumberTitle','off')
+
+            elseif any(strcmp(supportcolor,imfinfo1.ColorType))
+                im_name = imread(plot_filter_s);
+                hFig1 = figure;
+                imshow(im_name);
+                set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
+                [warnMsg, warnId] = lastwarn;
+                if ~isempty(warnMsg)
+                    close(hFig1)
+                    imscrollpanel_ac(plot_filter_s);
+                end
+            else
+                try
+                    % GRB and Grayscale supported here
+                    im_name = imread(plot_filter_s);
+                    hFig1 = figure;
+                    lastwarn('') % Clear last warning message
+                    imshow(im_name);
+                    set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
+                    [warnMsg, warnId] = lastwarn;
+                    if ~isempty(warnMsg)
+                        close(hFig1)
+                        imscrollpanel_ac(data_name);
+                    end
+                catch
+                    warndlg('Image color space not supported.')
+                end
+            end
+        end
+    end
+end
+if check == 1
+    GETac_pwd; 
+    for i = 1: nplot
+        plot_no = plot_selected(i);
+        handles.plot_s{i} = fullfile(ac_pwd,char(contents(plot_no)));
+    end
+    handles.nplot = nplot;
+    guidata(hObject, handles);
     PlotAdv(handles);
 end
 
 
 % --------------------------------------------------------------------
-
-
 function menu_rho_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_rho (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
@@ -6098,9 +6462,6 @@ else
     case3= main37;
 end
 % Handle response
-if isempty(choice) || strcmp(choice,case3)
-    return
-end
 switch choice
     case case1
         nsim_yes = 0;
@@ -6131,11 +6492,6 @@ if nsim_yes < 2
                 [~,dat_name,ext] = fileparts(data_name);
                 if sum(strcmp(ext,handles.filetype)) > 0
                     data = load(data_name);
-                    if size(data,2) ~= 2 || size(data,1) < 3 || ~isreal(data) || ...
-                            any(~isfinite(data(:))) || any(diff(data(:,1)) <= 0)
-                        errordlg('Use two finite numeric columns with strictly increasing depth/time.','Lag-1 autocorrelation');
-                        return
-                    end
                     samplerate = diff(data(:,1));
                     ndata = length(data(:,1));
                     datalength = data(length(data(:,1)),1)-data(1,1);
@@ -6163,12 +6519,8 @@ if nsim_yes < 2
                         if ~isempty(answer)
                             window = str2double(answer{1});
                             interpolate_rate= str2double(answer{2});
-                            try
-                                rhox = acycleEvolutionaryRho1(data,interpolate_rate,window);
-                            catch ME
-                                errordlg(ME.message,'Lag-1 autocorrelation');
-                                return
-                            end
+                            rhox = acycleEvolutionaryRho1( ...
+                                data,interpolate_rate,window);
 
                             figure; plot(rhox(:,1),rhox(:,2),'LineWidth',1)
 
@@ -6261,17 +6613,6 @@ if nsim_yes < 2
                             samprate2 = str2double(answer{5});
                             nout = str2double(answer{6});
                             shiftwin = str2double(answer{7});
-                            settings = [nsim,window1,window2,samprate1,samprate2,nout,shiftwin];
-                            counts = [nsim,nout,shiftwin];
-                            if any(~isfinite(settings)) || ~isreal(settings) || ...
-                                    any(counts ~= fix(counts)) || nsim < 50 || nout < 2 || shiftwin < 1 || ...
-                                    samprate1 <= 0 || samprate2 < samprate1 || ...
-                                    window1 < 2.5*samprate2 || window2 < window1 || ...
-                                    window2 > datalength-samprate2
-                                errordlg(['Use at least 50 simulations, 2 output points, a positive integer shift setting, ', ...
-                                    'and ordered positive windows/sampling intervals that fit the data.'],'Lag-1 autocorrelation');
-                                return
-                            end
 
                             % Waitbar
                             if handles.lang_choice == 0
@@ -6346,13 +6687,12 @@ if nsim_yes < 2
                             npercent  = length(percent);
                             npercent2 = (length(percent)-1)/2;
                             powyp = prctile(powy, percent,2);
-                            valid = all(isfinite(powyp),2);
-                            if ~any(valid)
-                                errordlg('No valid lag-1 autocorrelation estimates were obtained.','Lag-1 autocorrelation');
-                                return
+
+                            for i = 1: npercent
+                                powyadjustp1=powyp(:,i);
+                                powyad_p_nan(:,i) = powyadjustp1(~isnan(powyadjustp1));
                             end
-                            powyad_p_nan = powyp(valid,:);
-                            y_grid_nan = y_grid(valid);
+                            y_grid_nan = y_grid(~isnan(powyp(:,1)));
 
                             figure;hold all
                             colorcode = [221/255,234/255,224/255; ...
@@ -6401,11 +6741,15 @@ if nsim_yes < 2
                             name2 = [dat_name,'-rho1-percentile.txt'];
                             data2 = [y_grid_nan,powyad_p_nan];
                             CDac_pwd
-                            fileIndex = 0;
-                            while isfile(name1) || isfile(name2)
-                                fileIndex = fileIndex+1;
-                                name1 = [dat_name,'-rho1-median-',num2str(fileIndex),'.txt'];
-                                name2 = [dat_name,'-rho1-percentile-',num2str(fileIndex),'.txt'];
+                            if exist([pwd,handles.slash_v,name1]) || exist([pwd,handles.slash_v,name2])
+                                for i = 1:100
+                                    name1 = [dat_name,'-rho1-median-',num2str(i),'.txt'];
+                                    name1 = [dat_name,'-rho1-percentile-',num2str(i),'.txt'];
+                                    if exist([pwd,handles.slash_v,name1]) || exist([pwd,handles.slash_v,name2])
+                                    else
+                                         break
+                                    end
+                                end
                             end
                             dlmwrite(name1, data1, 'delimiter', ' ', 'precision', 9); 
                             dlmwrite(name2, data2, 'delimiter', ' ', 'precision', 9); 
@@ -6505,134 +6849,270 @@ if ~AC_openHelpTarget(contactURL,AC_helpTargetOpener(handles))
 end
 
 % --------------------------------------------------------------------
-function menu_samplerate_Callback(hObject, ~, handles)
-[contents,selected,handles] = getMainListSelection(handles);
-[paths,names] = AC_plotSelection(contents(selected),handles,0);
-localized = handles.lang_choice > 0 && get(handles.main_unit_en,'Value') ~= 0;
-skipped = {};
-for i = 1:numel(paths)
-    try
-        data = AC_readFirstTwoNumericColumns(paths{i});
-        t = data(:,1);
-        dt = diff(t);
-        start = t(1:end-1);
-        valid = isfinite(start) & isfinite(dt);
-        start = start(valid);
-        dt = dt(valid);
-        if isempty(dt)
-            error('Acycle:Plot:NoIntervals','No finite intervals between consecutive samples.');
-        end
-    catch ME
-        skipped{end+1} = sprintf('%s: %s',names{i},ME.message); %#ok<AGROW>
-        continue
-    end
-    % A consistently decreasing coordinate still has positive intervals.
-    % Keep signed steps on genuinely nonmonotonic records for diagnosis.
-    mixed = any(dt < 0) && any(dt > 0);
-    if all(dt <= 0)
-        dt = abs(dt);
-    end
-    if localized
-        heading = AC_plotText(handles,'a205','Sampling rate (original domain)');
-        intervalName = AC_plotText(handles,'menu46','Sampling rate');
+function menu_samplerate_Callback(hObject, eventdata, handles)
+% hObject    handle to menu_samplerate (see GCBO)
+% eventdata  reserved - to be defined in a future version of MATLAB
+% handles    structure with handles and user data (see GUIDATA)
+
+%language
+lang_id = handles.lang_id;
+if handles.lang_choice > 0
+    
+    [~, locb1] = ismember('main21',lang_id);
+    main21 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main23',lang_id);
+    main23 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main34',lang_id);
+    main34 = handles.lang_var{locb1};
+    
+    [~, locb1] = ismember('a205',lang_id);
+    a205 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a206',lang_id);
+    a206 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a207',lang_id);
+    a207 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a208',lang_id);
+    a208 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a209',lang_id);
+    a209 = handles.lang_var{locb1};
+    
+    [~, locb1] = ismember('menu46',lang_id);
+    menu46 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main06',lang_id);
+    main06 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main05',lang_id);
+    main05 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main40',lang_id);
+    main40 = handles.lang_var{locb1};
+    [~, locb1] = ismember('dd40',lang_id);
+    dd40 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main42',lang_id);
+    main42 = handles.lang_var{locb1};
+end
+
+[contents,plot_selected,handles] = getMainListSelection(handles);
+if isempty(plot_selected)
+    return
+end
+nplot = length(plot_selected);   % length
+% check
+for i = 1:nplot
+    plot_no = plot_selected(i);
+    plot_filter_s = char(contents(plot_no));
+    plot_filter_s = strrep2(plot_filter_s, '<HTML><FONT color="blue">', '</FONT></HTML>');
+    GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+    if isdir(plot_filter_s)
+        return
     else
-        heading = 'Sampling rate (original domain)';
-        intervalName = 'Sampling rate';
-    end
-    if mixed
-        intervalName = 'Signed sampling steps (nonmonotonic coordinate)';
-    end
-    fig = figure('Color','w','Name',heading,'NumberTitle','off', ...
-        'Units','normalized','Position',[0.1,0.4,0.45,0.45]);
-    ax = axes(fig);
-    stairs(ax,start,dt,'LineWidth',1,'Color','k');
-    set(ax,'XMinorTick','on','YMinorTick','on')
-    xlabel(ax,AC_plotCoordinateLabel(handles))
-    ylabel(ax,handles.unit)
-    title(ax,[names{i},': ',intervalName],'Interpreter','none')
-    if min(start) < max(start)
-        xlim(ax,[min(start),max(start)])
-    end
-    limits = [min(dt)-0.1*abs(min(dt)),max(dt)+0.1*abs(max(dt))];
-    if all(isfinite(limits)) && limits(1) < limits(2)
-        ylim(ax,limits)
-    end
-
-    heading = 'Sampling rate: distribution';
-    countLabel = 'Number';
-    if localized
-        heading = AC_plotText(handles,'a207',heading);
-        countLabel = AC_plotText(handles,'a209',countLabel);
-    end
-    fig = figure('Color','w','Name',heading,'NumberTitle','off', ...
-        'Units','normalized','Position',[0.55,0.4,0.45,0.45]);
-    ax = axes(fig);
-    AC_plotDistribution(ax,dt,handles,localized);
-    title(ax,[names{i},': ',heading],'Interpreter','none')
-    xlabel(ax,[intervalName,' (',handles.unit,')'])
-    ylabel(ax,countLabel)
-end
-AC_plotSkippedFiles(skipped,'Sampling Rate');
-guidata(hObject,handles)
-
-
-function menu_datadistri_Callback(hObject, ~, handles)
-[contents,selected,handles] = getMainListSelection(handles);
-[paths,names] = AC_plotSelection(contents(selected),handles,0);
-localized = handles.lang_choice > 0 && get(handles.main_unit_en,'Value') ~= 0;
-skipped = {};
-for i = 1:numel(paths)
-    try
-        data = AC_readFirstTwoNumericColumns(paths{i});
-        values = data(isfinite(data(:,2)),2);
-        if isempty(values)
-            error('Acycle:Plot:EmptyData','No finite values in the second column.');
+        [~,dat_name,ext] = fileparts(plot_filter_s);
+        check = 0;
+        if sum(strcmp(ext,handles.filetype)) > 0
+            check = 1; % selection can be executed 
         end
-    catch ME
-        skipped{end+1} = sprintf('%s: %s',names{i},ME.message); %#ok<AGROW>
-        continue
     end
-    heading = 'Data Distribution';
-    dataLabel = 'Data';
-    if localized
-        heading = AC_plotText(handles,'a210',heading);
-        dataLabel = AC_plotText(handles,'main02',dataLabel);
-    end
-    fig = figure('Color','w','Name',heading,'NumberTitle','off');
-    ax = axes(fig);
-    AC_plotDistribution(ax,values,handles,localized);
-    title(ax,[names{i},': ',heading],'Interpreter','none')
-    xlabel(ax,dataLabel)
-    ylabel(ax,'#')
 end
-AC_plotSkippedFiles(skipped,'Data Distribution');
+
+if check == 1
+    for i = 1:nplot
+        plot_no = plot_selected(i);
+            plot_filter_s = char(contents(plot_no));
+            GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+            
+     try
+        fid = fopen(plot_filter_s);
+        data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', NaN);
+        fclose(fid);
+        if iscell(data_ft)
+            data_filterout = cell2mat(data_ft);
+        end
+    catch
+        data_filterout = load(plot_filter_s);
+    end 
+            
+            t = data_filterout(:,1);
+            dt = diff(t);
+            len_t = length(t);
+            figure;
+            datasamp = [t(1:len_t-1),dt];
+            datasamp = datasamp(~any(isnan(datasamp),2),:);
+            stairs(datasamp(:,1),datasamp(:,2),'LineWidth',1,'Color','k');
+            set(gca,'XMinorTick','on','YMinorTick','on')
+            set(gcf,'Color', 'white')
+            set(0,'Units','normalized') % set units as normalized
+            set(gcf,'units','norm') % set location
+            set(gcf,'position',[0.1,0.4,0.45,0.45]) % set position
+            
+            if or (handles.lang_choice == 0, get(handles.main_unit_en,'Value') == 0)
+                set(gcf,'Name', 'Sampling rate (original domain)','NumberTitle','off')
+                if handles.unit_type == 0
+                    xlabel(['Unit (',handles.unit,')'])
+                    ylabel('Unit')
+                elseif handles.unit_type == 1
+                    xlabel(['Depth (',handles.unit,')'])
+                    ylabel(handles.unit)
+                else
+                    xlabel(['Time (',handles.unit,')'])
+                    ylabel(handles.unit)
+                end
+                title([[dat_name,ext],': ','sampling rate'], 'Interpreter', 'none')
+                
+            else
+                set(gcf,'Name', a205,'NumberTitle','off')
+                if handles.unit_type == 0
+                    xlabel([main34,' (',handles.unit,')'])
+                    ylabel(main34)
+                elseif handles.unit_type == 1
+                    xlabel([main23,' (',handles.unit,')'])
+                    ylabel(handles.unit)
+                else
+                    xlabel([main21,' (',handles.unit,')'])
+                    ylabel(handles.unit)
+                end
+                title([[dat_name,ext],': ',lower(menu46)], 'Interpreter', 'none')
+            end
+            
+            
+            xlim([min(datasamp(:,1)),max(datasamp(:,1))])
+            ylim([0.9*min(dt) max(dt)*1.1])
+            
+            figure;
+            histfit(dt,[],'kernel')
+            set(gcf,'Color', 'white')
+            set(0,'Units','normalized') % set units as normalized
+            set(gcf,'units','norm') % set location
+            set(gcf,'position',[0.55,0.4,0.45,0.45]) % set position
+            
+            if or (handles.lang_choice == 0, get(handles.main_unit_en,'Value') == 0)
+            
+                title([[dat_name,ext],': kernel fit of sampling rates'], 'Interpreter', 'none')
+                set(gcf,'Name', 'Sampling rate: distribution','NumberTitle','off')
+                if handles.unit_type == 0
+                    xlabel(['Sampling rate (',handles.unit,')'])
+                elseif handles.unit_type == 1
+                    xlabel(['Sampling rate (',handles.unit,')'])
+                else
+                    xlabel(['Sampling rate (',handles.unit,')'])
+                end
+                ylabel('Number')
+                note = ['max: ',num2str(max(dt)),'; mean: ',num2str(mean(dt)),...
+                    '; median: ',num2str(median(dt)),'; min: ',num2str(min(dt)),...
+                    '; variance: ',num2str(var(dt))];
+            else
+                title([[dat_name,ext],a206], 'Interpreter', 'none')
+                set(gcf,'Name', a207,'NumberTitle','off')
+                if handles.unit_type == 0
+                    xlabel([a208,handles.unit,')'])
+                elseif handles.unit_type == 1
+                    xlabel([a208,handles.unit,')'])
+                else
+                    xlabel([a208,handles.unit,')'])
+                end
+                ylabel(a209)
+                note = [main06,':',num2str(max(dt)),',',dd40,': ',num2str(mean(dt)),...
+                    ',',lower(main40),': ',num2str(median(dt)),',',main05,': ',num2str(min(dt)),...
+                    ',',lower(main42),': ',num2str(var(dt))];
+            end
+            legend(note)
+            %text(mean(dt),len_t/10,note);
+    end
+end
 guidata(hObject,handles)
-
-
-function AC_plotDistribution(ax,values,handles,localized)
-% Plot and legend use the same finite samples. No KDE for degenerate data.
-if numel(values) >= 2 && min(values) < max(values)
-    axes(ax);
-    series = histfit(values,[],'kernel');
-    bars = series(1);
-else
-    bars = histogram(ax,values);
-end
-terms = {'max','mean','median','min','variance'};
-if localized
-    keys = {'main06','dd40','main40','main05','main42'};
-    for i = 1:numel(keys)
-        terms{i} = AC_plotText(handles,keys{i},terms{i});
-    end
-end
-stats = [max(values),mean(values),median(values),min(values),var(values)];
-pieces = arrayfun(@(i)sprintf('%s: %.6g',terms{i},stats(i)),1:5,'UniformOutput',false);
-legend(ax,bars,strjoin(pieces,'; '),'Interpreter','none')
-
 
 % --------------------------------------------------------------------
+function menu_datadistri_Callback(hObject, eventdata, handles)
+% hObject    handle to menu_datadistri (see GCBO)
+% eventdata  reserved - to be defined in a future version of MATLAB
+% handles    structure with handles and user data (see GUIDATA)
 
+%language
+lang_id = handles.lang_id;
+if handles.lang_choice > 0
+    
+    [~, locb1] = ismember('a210',lang_id);
+    a210 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a211',lang_id);
+    a211 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main02',lang_id);
+    main02 = handles.lang_var{locb1};
+    
+    [~, locb1] = ismember('main06',lang_id);
+    main06 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main05',lang_id);
+    main05 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main40',lang_id);
+    main40 = handles.lang_var{locb1};
+    [~, locb1] = ismember('main42',lang_id);
+    main42 = handles.lang_var{locb1};
+    
+    [~, locb1] = ismember('dd40',lang_id);
+    dd40 = handles.lang_var{locb1};
+end
 
+[contents,plot_selected,handles] = getMainListSelection(handles);
+if isempty(plot_selected)
+    return
+end
+nplot = length(plot_selected);   % length
+% check
+for i = 1:nplot
+    plot_no = plot_selected(i);
+    plot_filter_s = char(contents(plot_no));
+    plot_filter_s = strrep2(plot_filter_s, '<HTML><FONT color="blue">', '</FONT></HTML>');
+    GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+    if isdir(plot_filter_s)
+        return
+    else
+        [~,dat_name,ext] = fileparts(plot_filter_s);
+        check = 0;
+        if sum(strcmp(ext,handles.filetype)) > 0
+            check = 1; % selection can be executed 
+        end
+    end
+end
+
+if check == 1
+    for i = 1:nplot
+        plot_no = plot_selected(i);
+            plot_filter_s = char(contents(plot_no));
+            GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+    try
+        fid = fopen(plot_filter_s);
+        data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', NaN);
+        fclose(fid);
+        if iscell(data_ft)
+            data_filterout = cell2mat(data_ft);
+        end
+    catch
+        data_filterout = load(plot_filter_s);
+    end 
+
+            datax = data_filterout(:,2);
+            figure;
+            set(gcf,'Color', 'white')
+            histfit(datax,[],'kernel')
+            if or (handles.lang_choice == 0, get(handles.main_unit_en,'Value') == 0)
+                set(gcf,'Name', 'Data Distribution','NumberTitle','off')
+                title([[dat_name,ext],': kernel fit of the data'], 'Interpreter', 'none')
+                xlabel('Data')
+                note = ['max: ',num2str(max(datax)),'; mean: ',num2str(mean(datax)),...
+                    '; median: ',num2str(median(datax)),'; min: ',num2str(min(datax)),...
+                    '; variance: ',num2str(var(datax))];
+            else
+                set(gcf,'Name', a210,'NumberTitle','off')
+                title([[dat_name,ext],a211], 'Interpreter', 'none')
+                xlabel(main02)
+                note = [main06,':',num2str(max(datax)),',',dd40,': ',num2str(mean(datax)),...
+                    ',',lower(main40),': ',num2str(median(datax)),',',main05,': ',num2str(min(datax)),...
+                    ',',lower(main42),': ',num2str(var(datax))];
+            end
+            legend(note)
+            ylabel('#')
+    end
+end
+guidata(hObject,handles)
+
+            
+% --------------------------------------------------------------------
 function menu_pda_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_pda (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
@@ -6676,6 +7156,8 @@ if handles.lang_choice > 0
     a219 = handles.lang_var{locb1};
     [~, locb1] = ismember('a220',lang_id);
     a220 = handles.lang_var{locb1};
+    [~, locb1] = ismember('a221',lang_id);
+    a221 = handles.lang_var{locb1};
     [~, locb1] = ismember('a222',lang_id);
     a222 = handles.lang_var{locb1};
     [~, locb1] = ismember('a223',lang_id);
@@ -6737,20 +7219,13 @@ if check == 1
             'Time-bandwidth product, nw:',...
             'Lower cutoff frequency (>= 0)',...
             'Upper cutoff frequency (<= nyquist)',...
-            'Step of calculations (samples, positive integer):',...
+            'Step of calculations (kyr):',...
             'Zero-padding number:',...
             'Save results (1 = Yes; 0 = No):',...
             'Padding depth: 0=No, 1=zero, 2=mirror; 3=mean; 4=random'};
         dlg_title = 'Power Decomposition analysis';
     else
-        if handles.lang_choice == 1
-            stepPrompt = '计算步长（采样点数，正整数）：';
-        elseif handles.lang_choice == 2
-            stepPrompt = '計算步長（取樣點數，正整數）：';
-        else
-            stepPrompt = [main32,' (samples, positive integer):'];
-        end
-        prompt = {a216,a217,a218,a219,a220,stepPrompt,a222,a223,a224};
+        prompt = {a216,a217,a218,a219,a220,a221,a222,a223,a224};
         dlg_title = menu120;
     end
     num_lines = 1;
@@ -6767,24 +7242,6 @@ if check == 1
         pad = str2double(answer{7});
         savedata = str2double(answer{8});
         padtype = str2double(answer{9});
-        if isempty(f3) || ~isvector(f3) || ~isreal(f3) || ...
-                any(~isfinite(f3)) || mod(numel(f3),2) ~= 0
-            errordlg('Enter pairs of finite target frequencies.',dlg_title);
-            return
-        end
-        if ~isreal([ftmin,fterm]) || ~all(isfinite([ftmin,fterm])) || ...
-                ftmin < 0 || fterm <= ftmin
-            errordlg('Require 0 <= lower cutoff < upper cutoff.',dlg_title);
-            return
-        end
-        if any(f3 < ftmin | f3 > fterm)
-            errordlg('Target frequencies must lie within the cutoff range.',dlg_title);
-            return
-        end
-        if ~isreal(step) || ~isfinite(step) || step < 1 || step ~= fix(step)
-            errordlg('Step must be a positive integer number of samples.',dlg_title);
-            return
-        end
         for i = 1:nplot
             
             plot_no = plot_selected(i);
@@ -6826,16 +7283,6 @@ if check == 1
             end
             if padtype > 0
                 data = zeropad2(data,window,padtype);
-            end
-            % Use the same sampling interval and effective upper limit as pdan.
-            if size(data,1) >= 2
-                upperLimit = min(fterm,1/(2*(data(2,1)-data(1,1))));
-                if upperLimit <= ftmin || any(f3 > upperLimit)
-                    errordlg(sprintf( ...
-                        '%s: target frequencies must lie within the effective cutoff range [%.9g, %.9g].', ...
-                        [dat_name,ext],ftmin,upperLimit),dlg_title);
-                    continue
-                end
             end
             if handles.lang_choice == 0
                 disp1 = ['Data',': ',plot_filter_s, 'Window',' = ',num2str(window),' kyr; NW =',num2str(nw)];
@@ -6977,33 +7424,60 @@ if nplot == 1
                 answer = inputdlg(prompt,dlg_title,num_lines,defaultans,options);
                 if ~isempty(answer)
                     answer = answer{1};
-                    pairs = parseMathIntervalPairs(answer);
-                    if isempty(pairs)
+                    answer1 = textscan(answer,'%f','Delimiter',{';','*',',','\t','\b',' '},'Delimiter',',');
+                    sec = answer1{1};
+                    n_sec = length(sec);
+                    if mod(n_sec,2) == 1
                         if handles.lang_choice == 0
                             errordlg('Error: must be 2x points')
                         else
+%<<<<<<< HEAD
                             errordlg(a242)
                         end
+%=======
+                            
+                            [data0] = select_interval(dat,xmin,sec(1));
+                            data_mer = data0;
+                            d_accum = 0;
+                            for i = 1: n_sec/2
+                                d = sec(2*i) - sec(2*i-1);
+                                d_accum = d + d_accum;
+                                if i == n_sec/2
+                                    [data1] = select_interval(dat,sec(2*i),xmax);
+                                    data1(:,1) = data1(:,1) - d_accum;
+                                    data_mer = [data_mer;data1];
+                                else
+                                    [data2] = select_interval(dat,sec(2*i),sec(2*i+1));
+                                    data2(:,1) = data2(:,1) - d_accum;
+                                    data_mer = [data_mer;data2];
+                                end    
+                            end
+                            name1 = [dat_name,'-desec',ext];
+                            disp(['>> Removed sections are ',answer])
+                            CDac_pwd  % cd ac_pwd dir
+                            dlmwrite(name1, data_mer, 'delimiter', ' ', 'precision', 9); 
+                            refreshcolor;
+                            cd(pre_dirML); % return to matlab view folder
+%>>>>>>> dev_nolang
+                        %end
                     else
-                        starts = pairs(:,1);
-                        ends = pairs(:,2);
-                        if any(starts < xmin | ends > xmax | starts >= ends) || ...
-                                any(starts(2:end) < ends(1:end-1))
-                            errordlg('Enter ordered, nonoverlapping intervals within the data range.','Remove Parts');
-                            return
+
+                        [data0] = select_interval(dat,xmin,sec(1));
+                        data_mer = data0;
+                        d_accum = 0;
+                        for i = 1: n_sec/2
+                            d = sec(2*i) - sec(2*i-1);
+                            d_accum = d + d_accum;
+                            if i == n_sec/2
+                                [data1] = select_interval(dat,sec(2*i),xmax);
+                                data1(:,1) = data1(:,1) - d_accum;
+                                data_mer = [data_mer;data1];
+                            else
+                                [data2] = select_interval(dat,sec(2*i),sec(2*i+1));
+                                data2(:,1) = data2(:,1) - d_accum;
+                                data_mer = [data_mer;data2];
+                            end    
                         end
-                        % Remove [start,end) so the right-hand sample owns
-                        % the join; retaining both endpoints duplicates x.
-                        x = dat(:,1);
-                        keep = true(size(x));
-                        shift = zeros(size(x));
-                        for i = 1:size(pairs,1)
-                            keep(x >= starts(i) & x < ends(i)) = false;
-                            after = x >= ends(i);
-                            shift(after) = shift(after) + (ends(i)-starts(i));
-                        end
-                        data_mer = dat(keep,:);
-                        data_mer(:,1) = x(keep)-shift(keep);
                         name1 = [dat_name,'-desec',ext];
                         if handles.lang_choice == 0
                             disp(['>> Removed sections are ',answer])
@@ -7074,31 +7548,32 @@ if nplot == 1
                     answer = inputdlg(prompt,dlg_title,num_lines,defaultans,options);
                     if ~isempty(answer)
                         answer = answer{1};
-                        pairs = parseMathIntervalPairs(answer);
-                        if isempty(pairs)
+                        answer1 = textscan(answer,'%f','Delimiter',{';','*',',','\t','\b',' '},'Delimiter',',');
+                        sec = answer1{1};
+                        n_sec = length(sec);
+                        if mod(n_sec,2) == 1
                             if handles.lang_choice  == 0
                                 errordlg('Error: 1 location must have 1 duration')
                             else
                                 errordlg(a247)
                             end
                         else
-                            locations = pairs(:,1);
-                            durations = pairs(:,2);
-                            if any(locations < xmin | locations > xmax | durations <= 0) || ...
-                                    any(diff(locations) <= 0) || ~isfinite(xmax+sum(durations))
-                                errordlg('Enter increasing gap locations in the data range and positive durations.','Add Gaps');
-                                return
+                            [data0] = select_interval(dat,xmin,sec(1));
+                            data_mer = data0;
+                            d_accum = 0;
+                            for i = 1: n_sec/2
+                                d = sec(2*i);
+                                d_accum = d + d_accum;
+                                if i == n_sec/2
+                                    [data1] = select_interval(dat,sec(2*i-1),xmax);
+                                    data1(:,1) = data1(:,1) + d_accum;
+                                    data_mer = [data_mer;data1];
+                                else
+                                    [data2] = select_interval(dat,sec(2*i-1),sec(2*i+1));
+                                    data2(:,1) = data2(:,1) + d_accum;
+                                    data_mer = [data_mer;data2];
+                                end    
                             end
-                            x = dat(:,1);
-                            shift = zeros(size(x));
-                            for i = 1:size(pairs,1)
-                                % A sample at the insertion point moves to
-                                % the right of the gap; it is not copied.
-                                after = x >= locations(i);
-                                shift(after) = shift(after) + durations(i);
-                            end
-                            data_mer = dat;
-                            data_mer(:,1) = x+shift;
                             name1 = [dat_name,'-wgap',ext];
                             if handles.lang_choice  == 0
                                 disp(['>> Gap location and duration are ',answer])
@@ -7116,14 +7591,6 @@ if nplot == 1
 end
 guidata(hObject, handles);
 
-
-function pairs = parseMathIntervalPairs(answer)
-tokens = regexp(strtrim(answer),'[,;*\s]+','split');
-values = str2double(tokens);
-pairs = zeros(0,2);
-if ~isempty(values) && mod(numel(values),2) == 0 && isreal(values) && all(isfinite(values))
-    pairs = reshape(values,2,[]).';
-end
 
 % --- Executes during object creation, after setting all properties.
 function menu_insol_CreateFcn(hObject, eventdata, handles)
@@ -7491,32 +7958,30 @@ function menu_pca_Callback(hObject, eventdata, handles)
 if isempty(plot_selected)
     return
 end
-if ~isscalar(plot_selected)
-    errordlg('Select exactly one data file for Principal Component Analysis.','Principal Component');
-    return
-end
-file_name = strrep2(char(contents(plot_selected)), ...
-    '<HTML><FONT color="blue">','</FONT></HTML>');
-GETac_pwd;
-plot_filter_s = fullfile(ac_pwd,file_name);
-[~,dat_name,ext] = fileparts(file_name);
-if ~isfile(plot_filter_s) || ~any(strcmp(ext,handles.filetype))
-    return
-end
-try
-    try
-        data_new = load(plot_filter_s);
-    catch
-        data_new = readmatrix(plot_filter_s,'FileType','text');
+%<<<<<<< HEAD
+nplot = length(plot_selected);   % length
+
+%=======
+nplot = length(plot_selected);   % length  % only work for 1 data file. needs more work if more data is selected
+%>>>>>>> dev_nolang
+% check
+for i = 1:nplot
+    plot_no = plot_selected(i);
+    plot_filter_s = char(contents(plot_no));
+    plot_filter_s = strrep2(plot_filter_s, '<HTML><FONT color="blue">', '</FONT></HTML>');
+    GETac_pwd; plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+    if isdir(plot_filter_s)
+        return
+    else
+        [~,~,ext] = fileparts(plot_filter_s);
+        check = 0;
+        if sum(strcmp(ext,handles.filetype)) > 0
+            check = 1; % selection can be executed 
+        end
     end
-    if ~isnumeric(data_new) || ~isreal(data_new) || ~ismatrix(data_new)
-        error('Acycle:PCA:InvalidData','Select a real numeric table.');
-    end
-    data_new = data_new(all(isfinite(data_new),2),:);
-catch ME
-    errordlg(ME.message,'Principal Component');
-    return
 end
+
+if check == 1;
       
     %language
     lang_id = handles.lang_id;
@@ -7530,15 +7995,65 @@ end
         [~, locb1] = ismember('a270',lang_id);
         a270 = handles.lang_var{locb1};
 
+        [~, locb1] = ismember('a271',lang_id);
+        a271 = handles.lang_var{locb1};
         [~, locb1] = ismember('a272',lang_id);
         a272 = handles.lang_var{locb1};
     end
 
+    data_new = [];
+    nrow = [];
+    data_pca = [];
     if handles.lang_choice  == 0
         disp('>>  Principal component analysis of ')
     else
         disp(a270)
     end
+    for i = 1:nplot
+        plot_no = plot_selected(i);
+        plot_filter_s = char(contents(plot_no));
+        plot_filter_s = fullfile(ac_pwd,plot_filter_s);
+        % read data
+        try
+            data_filterout = load(plot_filter_s);
+        catch       
+            fid = fopen(plot_filter_s);
+            data_ft = textscan(fid,'%f%f','Delimiter',{';','*',',','\t','\b',' '},'EmptyValue', Inf);
+            fclose(fid);
+            if iscell(data_ft)
+                data_filterout = cell2mat(data_ft);
+            end
+        end
+        data_filterout = data_filterout(~any(isnan(data_filterout),2),:); %remove empty
+        
+        if nplot == 1
+            data_new = data_filterout;
+        else
+            if i == 1
+                data_new(:,i) = data_filterout(:,2);
+                data_pca = data_filterout(:,1);
+                disp(['>>   ',plot_filter_s]);
+            else
+                [nrow(i-1),~] = size(data_new);
+                if nrow(i-1) ~= length(data_filterout(:,2))
+                    if handles.lang_choice == 0
+                        errordlg('Error: number of rows of series must be the same')
+                    else
+                        errordlg(a271)
+                    end
+                    
+                else
+                    data_new(:,i) = data_filterout(:,2);
+                    data_pca = data_filterout(:,1);
+                    disp(['>>   ',plot_filter_s]);
+                end
+            end
+            data_new = [data_pca, data_new];
+        end
+    end
+
+
+    
     prompt = {a269};
     dlg_title = a268;
     num_lines = 1;
@@ -7547,10 +8062,6 @@ end
     answer = inputdlg(prompt,dlg_title,num_lines,defaultans,options);
     if ~isempty(answer)
         depthtime = str2double(answer{1});
-        if ~ismember(depthtime,[0,1])
-            errordlg('Enter 1 if column 1 is depth/time, or 0 otherwise.','Principal Component');
-            return
-        end
         % if data contains depth/time column, remove it
         if depthtime == 1
             data_new2 = data_new(:,2:end);
@@ -7558,12 +8069,8 @@ end
             data_new2 = data_new;
         end
 
-        if size(data_new2,1) < 2 || isempty(data_new2)
-            errordlg('PCA needs at least two valid observations and one variable.','Principal Component');
-            return
-        end
-        % Keep one variance/explained row per variable even for a wide table.
-        [coeff, pc, latent, tsquared, explained, mu] = pca(data_new2,'Economy',false);
+        % pca
+        [coeff, pc, latent, tsquared, explained, mu] = pca(data_new2); 
         if depthtime == 1
             pcn = [data_new(:,1),pc];
             disp('>>    col#1: depth/time; col#2: PC1; col#3: PC2 ...')
@@ -7578,11 +8085,19 @@ end
         % tsquared: Hotelling's T-squared statistic for each observation in X.
         % explained: the percentage of the total variance explained by each principal component 
         % mu, the estimated mean of each variable in X.
+        [~,dat_name,~] = fileparts(char(contents(plot_selected(1))));% first file name
         ext = '.txt';
-        name1 = [dat_name,'-PCA',ext];
-        name2 = [dat_name,'-PCA-coeff',ext];
-        name3 = [dat_name,'-PCA-latent-explained-mu',ext];
-        name4 = [dat_name,'-PCA-tsquared',ext];
+        if nplot == 1
+            name1 = [dat_name,'-PCA',ext];
+            name2 = [dat_name,'-PCA-coeff',ext];
+            name3 = [dat_name,'-PCA-latent-explained-mu',ext];
+            name4 = [dat_name,'-PCA-tsquared',ext];
+        else
+            name1 = [dat_name,'-w-others-PCA',ext];  % New name
+            name2 = [dat_name,'-w-others-PCA-coeff',ext];
+            name3 = [dat_name,'-w-others-PCA-latent-explained-mu',ext];
+            name4 = [dat_name,'-w-others-PCA-tsquared',ext];
+        end
 
         CDac_pwd; % cd ac_pwd dir
         dlmwrite(name1, pcn, 'delimiter', ' ', 'precision', 9);
@@ -7608,6 +8123,7 @@ end
         disp('>>    Hotelling T-squared statistic for each observation')
         disp('>>  *-PCA.txt')
         disp('>>    principal component')
+    end
 end
 guidata(hObject,handles)
 
@@ -7887,7 +8403,7 @@ if nplot == 1
                     name1 = [dat_name,'_',num2str(smooth_v),a283,ext];  % New name
                 end
                 CDac_pwd
-                dlmwrite(name1, data(:,1:2), 'delimiter', ' ', 'precision', 9);
+                dlmwrite(name1, data, 'delimiter', ' ', 'precision', 9); 
                 refreshcolor;
                 cd(pre_dirML); % return to matlab view folder
                 figure;
@@ -8139,8 +8655,8 @@ if nplot == 1
                         name1 = [dat_name,'_',num2str(smooth_v),a284,ext];  % New name
                     end
                     CDac_pwd
-                    % Preserve the legacy two-column, precision-9 text format.
-                    dlmwrite(name1, data(:,1:2), 'delimiter', ' ', ...
+                    % Preserve the legacy precision-9 text artifact format.
+                    dlmwrite(name1, data, 'delimiter', ' ', ...
                         'precision', 9); %#ok<DLMWT>
                     refreshcolor;
                     cd(pre_dirML); % return to matlab view folder
@@ -8244,7 +8760,7 @@ if nplot == 1
                 try data = acycleGaussianMovingAverage(data,window);
                     name1 = [dat_name,'_',num2str(window),'pts-Gauss',ext];  % New name
                     CDac_pwd
-                    dlmwrite(name1, data(:,1:2), 'delimiter', ' ', 'precision', 9);
+                    dlmwrite(name1, data, 'delimiter', ' ', 'precision', 9); 
                     refreshcolor;
                     cd(pre_dirML); % return to matlab view folder
                     mvmedianfig = figure;
@@ -8284,133 +8800,12 @@ function menu_examples_Callback(hObject, eventdata, handles)
 % handles    structure with handles and user data (see GUIDATA)
 
 
-function sourcePath = AC_bundledExamplePath(fileName)
-% Resolve data relative to this installation, not the current project.
-guiDirectory = fileparts(mfilename('fullpath'));
-installation = fileparts(fileparts(guiDirectory));
-sourcePath = fullfile(installation,'data','Examples',fileName);
-if isfile(sourcePath)
-    return
-end
-if isdeployed
-    % A standalone archive may package attached files under an additional
-    % root. Only trust MATLAB-path results inside that archive.
-    archivePrefix = [ctfroot,filesep];
-    matches = cellstr(which(fileName,'-all'));
-    for k = 1:numel(matches)
-        if startsWith(matches{k},archivePrefix,'IgnoreCase',ispc) && isfile(matches{k})
-            sourcePath = matches{k};
-            return
-        end
-    end
-end
-error('Acycle:BasicSeries:MissingExample', ...
-    'The Acycle installation is missing its bundled file: %s',fileName);
-
-
-function [savedNames,handles] = AC_storeBasicSeries(sources,handles,requestedNames)
-targetDirectory = ac_working_directory('get',pwd);
-if ~isfolder(targetDirectory)
-    error('Acycle:BasicSeries:MissingOutputDirectory', ...
-        'Choose an existing Acycle working directory before copying examples.');
-end
-savedNames = cell(size(sources));
-for k = 1:numel(sources)
-    source = sources{k};
-    if nargin >= 3
-        [~,stem,extension] = fileparts(requestedNames{k});
-    else
-        [~,stem,extension] = fileparts(source);
-    end
-    number = 1;
-    while true
-        if number == 1
-            name = [stem,extension];
-        else
-            name = sprintf('%s-%d%s',stem,number,extension);
-        end
-        target = fullfile(targetDirectory,name);
-        if isfile(target)
-            % This also handles the source and destination being the same
-            % file, without asking COPYFILE to copy a file onto itself.
-            if AC_sameBasicSeriesBytes(source,target)
-                break
-            end
-        elseif ~isfolder(target) && AC_copyBasicSeriesFile(source,target)
-            break
-        end
-        number = number+1;
-    end
-    savedNames{k} = name;
-    if number > 1
-        disp(['>> Existing file kept. Bundled result: ',target]);
-    end
-end
-callerDirectory = pwd;
-restoreDirectory = onCleanup(@()cd(callerDirectory));
-cd(targetDirectory);
-refreshcolor;
-
-
-function same = AC_sameBasicSeriesBytes(source,target)
-sourceID = fopen(source,'rb');
-if sourceID < 0
-    error('Acycle:BasicSeries:SourceReadFailed','Cannot read: %s',source);
-end
-closeSource = onCleanup(@()fclose(sourceID));
-targetID = fopen(target,'rb');
-if targetID < 0
-    same = false;
-    return
-end
-closeTarget = onCleanup(@()fclose(targetID));
-sourceBytes = fread(sourceID,Inf,'*uint8');
-% Do not read an arbitrarily large unrelated file with the same name.
-same = isequal(sourceBytes,fread(targetID,numel(sourceBytes)+1,'*uint8'));
-
-
-function copied = AC_copyBasicSeriesFile(source,target)
-if usejava('jvm')
-    % No REPLACE_EXISTING option: a file created after the existence check
-    % is a collision too, not permission to overwrite it.
-    try
-        sourcePath = java.io.File(source).toPath();
-        targetPath = java.io.File(target).toPath();
-        javaMethod('copy','java.nio.file.Files',sourcePath,targetPath, ...
-            javaArray('java.nio.file.CopyOption',0));
-        copied = true;
-    catch ME
-        if isa(ME,'matlab.exception.JavaException') && ...
-                isa(ME.ExceptionObject,'java.nio.file.FileAlreadyExistsException')
-            copied = false;
-        else
-            rethrow(ME);
-        end
-    end
-else
-    if isfile(target) || isfolder(target)
-        copied = false;
-        return
-    end
-    [copied,message] = copyfile(source,target);
-    if ~copied
-        error('Acycle:BasicSeries:CopyFailed','Unable to save %s: %s',target,message);
-    end
-end
-
-
-function AC_removeBasicSeriesTemporary(path)
-if isfile(path)
-    delete(path);
-end
-
-
 % --------------------------------------------------------------------
 function menu_example_PETM_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_PETM (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-SvalbardPETM-logFe.txt');
+data_name = which('Example-SvalbardPETM-logFe.txt');
 
 %language
 lang_id = handles.lang_id;
@@ -8431,7 +8826,10 @@ else
     xlabel(a292)
 end
 ylabel('Log(Fe)')
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd);
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 
 % --------------------------------------------------------------------
@@ -8439,7 +8837,7 @@ function menu_example_GD2GR_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_GD2GR (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-Guandao2AnisianGR.txt');
+data_name = which('Example-Guandao2AnisianGR.txt');
 %language
 lang_id = handles.lang_id;
 if handles.lang_choice > 0
@@ -8464,7 +8862,10 @@ else
     ylabel(a293)
 end
     
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd);
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 
 % --------------------------------------------------------------------
@@ -8472,7 +8873,7 @@ function menu_extinction_CSA_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_extinction_CSA (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-CSA-extinction.txt');
+data_name = which('Example-CSA-extinction.txt');
 data = load(data_name);
 
 figure;
@@ -8483,14 +8884,17 @@ xlabel('Ma')
 ylabel('Ma')
 %axis equal
 
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd);
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 % --------------------------------------------------------------------
 function menu_example_inso2Ma_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_inso2Ma (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-Insol-t-0-2000ka-day-80-lat-65-meandaily-La04.txt');
+data_name = which('Example-Insol-t-0-2000ka-day-80-lat-65-meandaily-La04.txt');
 %language
 lang_id = handles.lang_id;
 if handles.lang_choice > 0
@@ -8515,7 +8919,10 @@ else
     ylabel(a294)
 end
     
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd);
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 
 % --------------------------------------------------------------------
@@ -8523,7 +8930,7 @@ function menu_example_la04etp_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_la04etp (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-La2004-1E.5T-1P-0-2000.txt');
+data_name = which('Example-La2004-1E.5T-1P-0-2000.txt');
 %language
 lang_id = handles.lang_id;
 if handles.lang_choice > 0
@@ -8548,7 +8955,10 @@ else
     ylabel(a295)
 end
     
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd);
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 
 % --------------------------------------------------------------------
@@ -8556,8 +8966,8 @@ function menu_cenogrid_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_cenogrid (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-cenogrid-d18o.txt');
-data_name2 = AC_bundledExamplePath('Example-cenogrid-d13c.txt');
+data_name = which('Example-cenogrid-d18o.txt');
+data_name2 = which('Example-cenogrid-d13c.txt');
 %language
 lang_id = handles.lang_id;
 if handles.lang_choice > 0
@@ -8618,14 +9028,18 @@ else
     %ylabel(a295)
 end
     
-AC_storeBasicSeries({data_name,data_name2},handles);
+CDac_pwd
+copyfile(data_name,pwd);
+copyfile(data_name2,pwd);
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 % --------------------------------------------------------------------
 function menu_example_redp7_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_redp7 (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-Rednoise0.7-2000.txt');
+data_name = which('Example-Rednoise0.7-2000.txt');
 %language
 lang_id = handles.lang_id;
 if handles.lang_choice > 0
@@ -8650,14 +9064,17 @@ else
     ylabel(main24)
 end
     
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd);
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 % --------------------------------------------------------------------
 function menu_example_wayao_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_wayao (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-WayaoCarnianGR0.txt');
+data_name = which('Example-WayaoCarnianGR0.txt');
 %language
 lang_id = handles.lang_id;
 if handles.lang_choice > 0
@@ -8682,7 +9099,10 @@ else
     ylabel(a293)
 end
     
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd);
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 
 % --------------------------------------------------------------------
@@ -8690,7 +9110,7 @@ function menu_example_Newark_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_Newark (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-LateTriassicNewarkDepthRank.txt');
+data_name = which('Example-LateTriassicNewarkDepthRank.txt');
 
 [~,dat_name,ext] = fileparts(data_name);
 data = load(data_name);
@@ -8715,7 +9135,10 @@ else
     ylabel(a297)
 end
     
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd);
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 
 % --------------------------------------------------------------------
@@ -8723,7 +9146,7 @@ function menu_example_marsimage_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_marsimage (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-HiRISE-PSP_002733_1880_RED.jpg');
+data_name = which('Example-HiRISE-PSP_002733_1880_RED.jpg');
 [loc,dat_name,ext] = fileparts(data_name);
 if sum(strcmp(ext,{'.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.TIF'})) > 0
     im_name = imread(data_name);
@@ -8732,14 +9155,17 @@ if sum(strcmp(ext,{'.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.TIF'})) 
     set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
 end
 
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd)
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 % --------------------------------------------------------------------
 function menu_example_hawaiiCO2_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_hawaiiCO2 (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-LaunaLoa-Hawaii-CO2-monthly-mean.txt');
+data_name = which('Example-LaunaLoa-Hawaii-CO2-monthly-mean.txt');
 
 %language
 lang_id = handles.lang_id;
@@ -8772,12 +9198,15 @@ else
     ylabel(a299)
 end
     
-savedNames = AC_storeBasicSeries({data_name},handles);
-if handles.lang_choice == 0
-    disp(['>> Data saved: ',savedNames{1}])
+CDac_pwd
+copyfile(data_name,pwd);
+if handles.lang_choice == 0 
+    disp(['>> Data saved: ',[dat_name,ext]])
 else
-    disp([main01,': ',savedNames{1}])
+    disp([main01,': ',[dat_name,ext]])
 end
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 
 % --------------------------------------------------------------------
@@ -8827,7 +9256,7 @@ function menu_example_plotdigitizer_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_plotdigitizer (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-PlotDigitizer.jpg');
+data_name = which('Example-PlotDigitizer.jpg');
 [loc,dat_name,ext] = fileparts(data_name);
 if sum(strcmp(ext,{'.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.TIF'})) > 0
     im_name = imread(data_name);
@@ -8836,7 +9265,10 @@ if sum(strcmp(ext,{'.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.TIF'})) 
     set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
 end
 
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd)
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 
 
@@ -8845,7 +9277,7 @@ function menu_example_sphalerite_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_example_sphalerite (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
 % handles    structure with handles and user data (see GUIDATA)
-data_name = AC_bundledExamplePath('Example-Sphalerite.jpg');
+data_name = which('Example-Sphalerite.jpg');
 [loc,dat_name,ext] = fileparts(data_name);
 if sum(strcmp(ext,{'.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.TIF'})) > 0
     im_name = imread(data_name);
@@ -8854,7 +9286,10 @@ if sum(strcmp(ext,{'.jpg','.jpeg','.JPG','.JPEG','.png','.PNG','.tif','.TIF'})) 
     set(gcf,'Name',[dat_name,ext],'NumberTitle','off')
 end
 
-AC_storeBasicSeries({data_name},handles);
+CDac_pwd
+copyfile(data_name,pwd)
+refreshcolor;
+cd(pre_dirML); % return to matlab view folder
 
 % --------------------------------------------------------------------
 function linegenerator_Callback(hObject, eventdata, handles)
@@ -9148,77 +9583,65 @@ guidata(hObject, handles);
 
 
 % --------------------------------------------------------------------
-function menu_sound_Callback(hObject, ~, handles)
-[contents,selected,handles] = getMainListSelection(handles);
-if ~isscalar(selected)
+function menu_sound_Callback(hObject, eventdata, handles)
+% hObject    handle to menu_sound (see GCBO)
+% eventdata  reserved - to be defined in a future version of MATLAB
+% handles    structure with handles and user data (see GUIDATA)
+[contents,plot_selected,handles] = getMainListSelection(handles);
+if isempty(plot_selected)
     return
 end
-[paths,~] = AC_plotSelection(contents(selected),handles,0);
-if isempty(paths)
-    return
-end
-try
-    data = AC_readFirstTwoNumericColumns(paths{1});
-    values = data(:,2);
-    if isempty(values) || ~isreal(values) || ~all(isfinite(values))
-        error('Acycle:Sound:InvalidData','The second column must contain finite real samples.');
-    end
-catch ME
-    errordlg(ME.message,'Convert to sound');
-    return
-end
-lang = @(key,fallback)AC_plotText(handles,key,fallback);
-prompt = {lang('sound02','Repeat count'),lang('sound03','Playback speed multiplier'), ...
-    lang('sound04','Remove mean (1=yes, 0=no)')};
-answer = inputdlg(prompt,lang('sound01','Convert to sound'),1,{'5','1','1'},struct('Resize','on'));
-if isempty(answer)
-    return
-end
-repeat = str2double(answer{1});
-rate = str2double(answer{2})*8192;
-center = str2double(answer{3});
-if ~isreal([repeat,rate,center]) || ~all(isfinite([repeat,rate,center])) || ...
-        repeat < 1 || repeat ~= fix(repeat) || rate < 0.5 || rate > double(intmax('uint32')) || ...
-        ~ismember(center,[0,1])
-    errordlg('Enter a positive integer repeat count, a valid speed multiplier, and 0 or 1 to remove the mean.', ...
-        'Convert to sound');
-    return
-end
-rate = round(rate);
-if center == 1
-    values = values-mean(values);
-end
-peak = max(abs(values));
-if ~isfinite(peak)
-    errordlg('The signal could not be scaled to a finite audio waveform.','Convert to sound');
-    return
-end
-if peak > 1
-    values = values/peak;
-end
-[folder,base] = fileparts(paths{1});
-name = [base,'_rep-',num2str(repeat),'-rate-',num2str(rate),'.wav'];
-try
-    y = repmat(values,[repeat,1]);
-    audiowrite(fullfile(folder,name),y,rate);
-catch ME
-    errordlg(ME.message,'Convert to sound');
-    return
-end
-try
-    sound(y,rate);
-catch ME
-    warning('Acycle:Sound:PlaybackFailed','WAV saved, but playback was unavailable: %s',ME.message);
-end
-CDac_pwd
-dirCleanup = onCleanup(@()cd(pre_dirML)); %#ok<NASGU>
-refreshcolor;
-guidata(hObject,handles)
+nplot = length(plot_selected);   % length
+if nplot == 1
+    data_name = char(contents(plot_selected));
+    data_name = strrep2(data_name, '<HTML><FONT color="blue">', '</FONT></HTML>');
+    GETac_pwd; data_name = fullfile(ac_pwd,data_name);
+    if isdir(data_name) == 1
+    else
+        
+        lang_id = handles.lang_id;
+        lang_var = handles.lang_var;
+        [~, sound01] = ismember('sound01',lang_id);
+        [~, sound02] = ismember('sound02',lang_id);
+        [~, sound03] = ismember('sound03',lang_id);
+        [~, sound04] = ismember('sound04',lang_id);
+        
+        [~,dat_name,ext] = fileparts(data_name);
+        if sum(strcmp(ext,handles.filetype)) > 0
 
+            data = load(data_name);
+
+            prompt = {lang_var{sound02},...
+                lang_var{sound03},...
+                lang_var{sound04}};
+            dlg_title = lang_var{sound01};
+            num_lines = 1;
+            defaultans = {'5','1','1'};
+            options.Resize='on';
+            answer = inputdlg(prompt,dlg_title,num_lines,defaultans,options);
+            if ~isempty(answer)
+                a = str2double(answer{1});
+                b = str2double(answer{2});
+                c = str2double(answer{3});
+                if c == 1
+                    y = repmat( data(:,2)-mean(data(:,2)), [a,1]);
+                else
+                    y = repmat( data(:,2), [a,1]);
+                end
+                sound(y, b * 8192)
+                
+                name1 = [dat_name,'_rep-',num2str(a),'-rate-',num2str(b*8192),'.wav'];  % New name
+                CDac_pwd
+                audiowrite(name1,y,b*8192)
+                refreshcolor;
+                cd(pre_dirML); % return to matlab view folder
+            end
+        end
+    end
+end
+guidata(hObject, handles);
 
 % --------------------------------------------------------------------
-
-
 function menu_settings_Callback(hObject, eventdata, handles)
 % hObject    handle to menu_settings (see GCBO)
 % eventdata  reserved - to be defined in a future version of MATLAB
